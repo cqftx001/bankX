@@ -2,6 +2,11 @@
 target/
 *.class
 
+# IDE
+.idea/
+*.iml
+.vscode/
+
 # Local secrets and runtime files
 .env
 dump.rdb
