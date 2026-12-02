@@ -224,16 +224,70 @@ EN: Penetration is querying non-existent data (cache nulls, Bloom filter); break
 
 ---
 
-## 6. 验证结果 / Verification so far
+## 6. 测试 / Tests
 
-- 现有 `TransactionConcurrencyIntegrationTest`（4 个用例）在本地 Redis 7 下全部通过。双向并发转账用例中 **20/20 笔转账全部成功、0 次乐观锁冲突**，Redis `MONITOR` 可见 `lock:account:*` 加解锁命令。
-  *All 4 existing concurrency tests pass; in the bidirectional transfer test 20/20 transfers succeeded with zero optimistic-lock conflicts.*
-- Lua 脚本用 `redis-cli --eval` 手测：limit=3 时第 4 次 `acquire` 返回约 60000ms 等待；`record`/`peek` 行为符合预期。
-- 注意：仓库里 `admin/` 和 `pagination/` 两组测试在 main 分支上就编译不过（引用了已不存在的 `AdminServiceImpl`、`PageResult#getTotalElements` 等），与本次改动无关。
+| 测试类 Test class | 类型 | 覆盖点 What it proves |
+|---|---|---|
+| `lock/AccountLockExecutorTest` | 单元 (Mockito) | 拿锁超时 → `ACCOUNT_BUSY` 且业务不执行；Redis 宕机 → fail-open 照常执行；解锁时锁已丢失 → 只记日志；业务抛异常仍会解锁；双账户按 UUID 排序加锁；同账户去重 |
+| `lock/AccountLockMutualExclusionIntegrationTest` | 集成 (真实 Redis) | 20 线程抢同一账户，临界区内**最多 1 个**；不同账户互不阻塞；A→B 与 B→A 同时进行不死锁；等待超时返回 `ACCOUNT_BUSY` |
+| `ratelimit/SlidingWindowRateLimiterIntegrationTest` | 集成 (真实 Redis) | 超限后返回等待时间且被拒请求不计数；窗口滑动后放行；`peek` 不计数、`record` 必计数；**50 线程并发抢 10 个名额，恰好 10 个通过**（证明 Lua 原子性） |
+| `ratelimit/RateLimitEndpointIntegrationTest` | 集成 (MockMvc) | 错误密码 5 次后第 6 次即使密码正确也 429 + `Retry-After`；成功登录清零计数；**不存在的邮箱同样返回 401 并同样被锁**（防用户枚举）；每用户每分钟第 11 笔资金操作 429，其他用户不受影响 |
+| `transaction/TransactionConcurrencyIntegrationTest` | 集成（原有） | 加锁后仍全部通过：余额守恒、幂等键只生效一次 |
+| `benchmark/HotAccountContentionBenchmark` | 压测（默认跳过） | 见 §7 |
 
-## 7. 待办 / TODO
+运行 Run（需要本地 Redis，以及 `.env` 里的环境变量）：
 
-- [ ] 对比测试：热点账户 100 并发扣款，"仅乐观锁" vs "锁 + 乐观锁"的成功率与 P99（面试可以报数字）
-- [ ] 限流集成测试：登录连续失败 6 次被 429；1 分钟内第 11 次转账被 429 且带 `Retry-After`
-- [ ] 锁的故障测试：停掉 Redis 后转账仍成功（fail-open）
+```bash
+cd demo
+mvn test -Dtest='AccountLock*,SlidingWindow*,RateLimitEndpoint*,TransactionConcurrency*'
+```
+
+> 注意：`admin/` 和 `pagination/` 两组测试在 main 分支上就编译不过（引用了已删除的 `AdminServiceImpl`、`PageResult#getTotalElements`），且 `target/` 被提交进了 git，里面的旧 class 会干扰 surefire。建议之后单独清理：修复或删除这两组测试，并把 `target/` 加进 `.gitignore`。
+>
+> 测试中顺带修复了一个问题：登录时只捕获了 `BadCredentialsException`，不存在的邮箱会走另一条异常路径。现在统一捕获 `AuthenticationException`，两种情况都返回同样的 401 并计入失败次数。
+
+## 7. 压测数字怎么来、怎么讲 / Where the numbers come from
+
+### 7.1 怎么跑 How to run
+
+```bash
+cd demo
+mvn test -Dtest=HotAccountContentionBenchmark -Dbenchmark=true -Dbench.threads=100 -Dbench.rounds=5
+# 结果打印在控制台，并写入 target/benchmark/hot-account-<时间>.md
+```
+
+- 做法：每一轮 N 个线程用 `CountDownLatch` **同一时刻**对**同一个账户**各取款 1 元（每个请求的幂等键都不同），对比 A「只用乐观锁」（直接调用 `TransactionServiceImpl`）和 B「锁 + 乐观锁」（调用 `@Primary` 装饰器）。
+- 先跑一轮预热（JIT、连接池），不计入结果；每轮结束都断言 **最终余额 = 初始余额 − 成功笔数 × 1**，两种模式都不允许算错钱。
+- 想要更接近生产，加上 `-Dspring.datasource.url=jdbc:postgresql://...` 等参数换成 Postgres（见类注释）。
+
+### 7.2 参考输出 Sample output（云端 4 核 Linux + H2 + Redis 7，100 线程 × 3 轮）
+
+| 模式 | 成功率均值 | 成功率最低 | P50 ms | P99 ms | 吞吐 ops/s | 失败 |
+|---|---|---|---|---|---|---|
+| A. 只用乐观锁 | 78.3% | 61.0% | 108.9 | 358.1 | 192 | 65 次乐观锁冲突 |
+| B. 锁 + 乐观锁 | 100.0% | 100.0% | 233.2 | 593.7 | 209 | 无 |
+
+> ⚠️ **这组数字只用来确认 benchmark 能跑通，不要写进简历。** 简历上的数字请用你自己机器上跑出来的结果（最好是 Postgres 版），并记下当时的环境。
+
+### 7.3 解读 How to read it
+
+- **成功率**：A 在热点下重试 3 次就放弃，部分请求失败；B 把并发请求排成队，全部成功。
+- **延迟是代价**：B 的 P50/P99 更高，因为请求在锁上排队。这正是要讲的 trade-off：**用延迟换成功率**。热点账户上用户更在乎"别失败"，而普通账户冲突很少，锁几乎没有额外开销。
+- **吞吐**：A 有大量请求在做无用功（冲突 → 回滚 → 重试），所以加锁后有效吞吐不降反升。这一点因机器而异，要以你自己跑出的结果为准。
+
+### 7.4 面试怎么说 How to say it in an interview
+
+**中：** "这是我本地压测的结果。环境是 ___（机器 / 数据库 / Redis 版本），JUnit 起 100 个线程同时对同一个账户扣款，跑 5 轮取平均。只用乐观锁时，因为重试上限是 3 次，成功率是 __%；加了账户级 Redis 锁以后是 100%，代价是 P99 从 __ms 升到 __ms。每一轮我都校验了余额守恒。这是单机压测，绝对值会随环境变化，有意义的是两种方案的相对差异。"
+
+**EN:** "These are numbers from a local benchmark: ___ (machine / database / Redis version), 100 JUnit threads debiting the same account at once, averaged over 5 rounds. With optimistic locking alone, success was __% because retries are capped at 3. With the per-account Redis lock it was 100%, at the cost of P99 going from __ms to __ms. Each round also asserts that the balance is conserved. It's a single-machine benchmark, so absolute numbers depend on hardware; what matters is the relative difference."
+
+被追问"这些请求从哪来的"：**"是压测线程模拟的并发，不是线上流量。"** 实话实说，这本来就是验证并发方案的标准做法。
+*If asked where the load came from: "Simulated concurrency from benchmark threads, not production traffic." That's the standard way to validate a concurrency design.*
+
+建议自己动手改参数（线程数 50/100/200、`maxAttempts`、`bankx.lock.wait-ms`），观察数字怎么变。例如"线程数翻倍后 A 的成功率掉到 __%，而 B 开始出现 `ACCOUNT_BUSY` 超时"，这种亲手得出的观察最能证明你真的理解这套设计。
+
+## 8. 待办 / TODO
+
+- [ ] 在自己机器上用 Postgres 跑 benchmark，把真实数字填进 §7.4
 - [ ] §1 剩余：冻结用户的 token 即时失效；幂等键校验请求指纹
+- [ ] 清理：修复或删除编译不过的 `admin/`、`pagination/` 测试；`target/` 移出 git

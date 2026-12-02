@@ -24,7 +24,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.security.authentication.AuthenticationManager;
-import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
@@ -150,7 +150,9 @@ public class AuthServiceImpl implements AuthService {
         try{
             authentication = authenticationManager.authenticate(
                     new UsernamePasswordAuthenticationToken(request.getEmail(), request.getPassword()));
-        }catch(BadCredentialsException e){
+        }catch(AuthenticationException e){
+            // Wrong password AND unknown email both land here with the same 401, so the
+            // response never reveals whether an email is registered (no user enumeration).
             loginAttemptService.recordFailure(request.getEmail());
             throw new BaseException(ErrorCode.UNAUTHORIZED, "Invalid email or password");
         }
