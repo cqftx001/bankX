@@ -1,6 +1,6 @@
 # BankX
 
-A full-stack banking system built with **Spring Boot 3 + JPA + Spring Security + Redis**, featuring Permission-Based Access Control (PBAC) with role-scoped URL routing.
+A full-stack banking system built with **Spring Boot 4 + JPA + Spring Security + Redis**, featuring Permission-Based Access Control (PBAC) with role-scoped URL routing.
 
 A short demo showcasing the core banking workflows of the application:
 
@@ -8,13 +8,13 @@ A short demo showcasing the core banking workflows of the application:
 
 ## Tech Stack
 
-**Backend:** Java 17, Spring Boot 3, Spring Security (JWT + Redis blacklist), Spring Data JPA, PostgreSQL, Redis, Swagger/OpenAPI 3
+**Backend:** Java 21, Spring Boot 4, Spring Security (JWT + Redis blacklist), Spring Data JPA, PostgreSQL, Redis, Swagger/OpenAPI 3
 
-**Frontend:** React 19, TypeScript, Vite, Ant Design, Zustand, i18next, Axios
+**Frontend** ([bankX-web](https://github.com/cqftx001/bankX-web)): React 19, TypeScript, Vite, Ant Design, Zustand, i18next, Axios
 
 **Key Design Patterns:**
 - Optimistic locking + `@Retryable` for concurrent transaction safety
-- Idempotency key with DB unique constraint for duplicate prevention
+- Idempotency key with DB unique constraint for duplicate prevention (concurrent retries are applied once)
 - JPA Specification for dynamic query composition
 - Tiered profile field protection (KYC compliance)
 
@@ -156,7 +156,8 @@ Protection is enforced at three layers:
 
 ### Prerequisites
 
-- Java 17+
+- Java 21+
+- Maven 3.9+
 - PostgreSQL
 - Redis
 
@@ -175,20 +176,43 @@ GMAIL_APP_PASSWORD=your_gmail_app_password
 
 ```bash
 cd demo
-./mvnw spring-boot:run
+mvn spring-boot:run
 ```
 
 Swagger UI: [http://localhost:8080/swagger-ui.html](http://localhost:8080/swagger-ui.html)
 
 ### Run Frontend
 
+The frontend lives in a separate repository: [bankX-web](https://github.com/cqftx001/bankX-web).
+
 ```bash
-cd bankx-web
+git clone https://github.com/cqftx001/bankX-web.git
+cd bankX-web
 npm install
 npm run dev
 ```
 
 Frontend: [http://localhost:5173](http://localhost:5173) (proxies `/api` to backend)
+
+---
+
+## Testing
+
+`TransactionConcurrencyIntegrationTest` runs real concurrent requests (no shared test transaction) against the service layer:
+
+| Scenario | Guarantee checked |
+|---|---|
+| 20 concurrent transfers in both directions between two accounts | Total balance is conserved and balances match the committed ledger |
+| 10 concurrent retries of one deposit with the same idempotency key | Exactly one transaction is stored and the account is credited once |
+| One idempotency key sent to two different accounts at the same time | Only one is applied (enforced by the unique constraint) |
+| A key already used by another user | Rejected with `409 DUPLICATE_REQUEST` |
+
+```bash
+cd demo
+mvn test -Dtest=TransactionConcurrencyIntegrationTest
+```
+
+The `test` profile uses H2 and needs Redis on `localhost:6379` plus the environment variables above.
 
 ---
 
