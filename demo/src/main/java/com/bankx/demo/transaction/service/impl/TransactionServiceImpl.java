@@ -15,6 +15,7 @@ import com.bankx.demo.transaction.service.TransactionService;
 import com.bankx.demo.transaction.vo.TransactionVo;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -82,10 +83,10 @@ public class TransactionServiceImpl implements TransactionService {
 
     @Override
     @Transactional
-    @Retryable(retryFor = ObjectOptimisticLockingFailureException.class,
+    @Retryable(retryFor = {ObjectOptimisticLockingFailureException.class, DataIntegrityViolationException.class},
             maxAttempts = 3, backoff = @Backoff(delay = 100))
     public TransactionVo deposit(UUID userId, DepositRequest request) {
-        Optional<TransactionVo> existing = checkIdempotency(request.getIdempotencyKey());
+        Optional<TransactionVo> existing = checkIdempotency(userId, request.getIdempotencyKey());
         if (existing.isPresent()) return existing.get();
 
         Account toAccount = findActiveAccount(request.getToAccountId());
@@ -104,7 +105,10 @@ public class TransactionServiceImpl implements TransactionService {
                 toAccount,
                 request.getCurrency()
         );
-        transactionRepository.save(tx);
+        // Flush now so a duplicate idempotency key fails here (unique constraint) and the
+        // whole transaction, including the balance changes, rolls back. @Retryable then
+        // re-runs the method in a new transaction, where checkIdempotency returns the winner.
+        transactionRepository.saveAndFlush(tx);
 
         log.info("Deposit completed: txId={}, accountId={}, amount={}",
                 tx.getId(), toAccount.getId(), request.getAmount());
@@ -116,10 +120,10 @@ public class TransactionServiceImpl implements TransactionService {
      */
     @Override
     @Transactional
-    @Retryable(retryFor = ObjectOptimisticLockingFailureException.class,
+    @Retryable(retryFor = {ObjectOptimisticLockingFailureException.class, DataIntegrityViolationException.class},
             maxAttempts = 3, backoff = @Backoff(delay = 100))
     public TransactionVo withdraw(UUID userId, WithDrawRequest request) {
-        Optional<TransactionVo> existing = checkIdempotency(request.getIdempotencyKey());
+        Optional<TransactionVo> existing = checkIdempotency(userId, request.getIdempotencyKey());
         if (existing.isPresent()) return existing.get();
 
         Account fromAccount = findActiveAccount(request.getFromAccountId());
@@ -143,7 +147,10 @@ public class TransactionServiceImpl implements TransactionService {
                 null,
                 request.getCurrency()
         );
-        transactionRepository.save(tx);
+        // Flush now so a duplicate idempotency key fails here (unique constraint) and the
+        // whole transaction, including the balance changes, rolls back. @Retryable then
+        // re-runs the method in a new transaction, where checkIdempotency returns the winner.
+        transactionRepository.saveAndFlush(tx);
 
         log.info("Withdrawal completed: txId={}, accountId={}, amount={}",
                 tx.getId(), fromAccount.getId(), request.getAmount());
@@ -154,10 +161,10 @@ public class TransactionServiceImpl implements TransactionService {
      */
     @Override
     @Transactional
-    @Retryable(retryFor = ObjectOptimisticLockingFailureException.class,
+    @Retryable(retryFor = {ObjectOptimisticLockingFailureException.class, DataIntegrityViolationException.class},
             maxAttempts = 3, backoff = @Backoff(delay = 100))
     public TransactionVo transfer(UUID userId, TransferRequest request) {
-        Optional<TransactionVo> existing = checkIdempotency(request.getIdempotencyKey());
+        Optional<TransactionVo> existing = checkIdempotency(userId, request.getIdempotencyKey());
         if (existing.isPresent()) return existing.get();
 
         if (request.getFromAccountId().equals(request.getToAccountId())) {
@@ -198,7 +205,10 @@ public class TransactionServiceImpl implements TransactionService {
                 toAccount,
                 request.getCurrency()
         );
-        transactionRepository.save(tx);
+        // Flush now so a duplicate idempotency key fails here (unique constraint) and the
+        // whole transaction, including the balance changes, rolls back. @Retryable then
+        // re-runs the method in a new transaction, where checkIdempotency returns the winner.
+        transactionRepository.saveAndFlush(tx);
 
         log.info("Transfer completed: txId={}, from={}, to={}, amount={}",
                 tx.getId(), fromAccount.getId(), toAccount.getId(), request.getAmount());
@@ -424,9 +434,25 @@ public class TransactionServiceImpl implements TransactionService {
                 + ". Reason: "
                 + normalizeReason(reason);
     }
-    private Optional<TransactionVo> checkIdempotency(String idempotencyKey) {
+    /**
+     * Returns the earlier result when this idempotency key was already used by the same user.
+     * A key used by another user is rejected instead of leaking that user's transaction.
+     */
+    private Optional<TransactionVo> checkIdempotency(UUID userId, String idempotencyKey) {
         if (idempotencyKey == null) return Optional.empty();
-        return transactionRepository.findByIdempotencyKey(idempotencyKey).map(this::toVO);
+        Optional<Transaction> existing = transactionRepository.findByIdempotencyKey(idempotencyKey);
+        if (existing.isEmpty()) return Optional.empty();
+
+        Transaction tx = existing.get();
+        boolean ownedByCaller = isOwnedBy(tx.getFromAccount(), userId) || isOwnedBy(tx.getToAccount(), userId);
+        if (!ownedByCaller) {
+            throw new BaseException(ErrorCode.DUPLICATE_REQUEST, "Idempotency key has already been used");
+        }
+        return Optional.of(toVO(tx));
+    }
+
+    private boolean isOwnedBy(Account account, UUID userId) {
+        return account != null && account.getUser().getId().equals(userId);
     }
 
     private Account findActiveAccount(UUID accountId) {

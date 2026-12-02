@@ -19,6 +19,11 @@ import java.util.UUID;
 @Entity
 @Table(
         name = "transactions",
+        uniqueConstraints = {
+                // Database-level guarantee: one transaction per idempotency key.
+                // NULLs are allowed (e.g. reversals) and never conflict with each other.
+                @UniqueConstraint(name = "uk_tx_idempotency_key", columnNames = "idempotency_key")
+        },
         indexes = {
                 @Index(name = "idx_tx_created_at",    columnList = "created_at"),
                 @Index(name = "idx_tx_amount",        columnList = "amount"),
