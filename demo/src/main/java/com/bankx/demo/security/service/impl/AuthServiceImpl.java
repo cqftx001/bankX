@@ -50,6 +50,7 @@ public class AuthServiceImpl implements AuthService {
     private final JwtProperties jwtProperties;
     private final StringRedisTemplate redisTemplate;
     private final JavaMailSender mailSender;
+    private final LoginAttemptService loginAttemptService;
 
     @Value("${spring.mail.username}")
     private String senderEmail;
@@ -142,13 +143,18 @@ public class AuthServiceImpl implements AuthService {
     @Transactional
     public AuthResponse login(LoginRequest request) {
 
+        // Brute-force protection: reject early while this email is locked out
+        loginAttemptService.checkNotLocked(request.getEmail());
+
         Authentication authentication;
         try{
             authentication = authenticationManager.authenticate(
                     new UsernamePasswordAuthenticationToken(request.getEmail(), request.getPassword()));
         }catch(BadCredentialsException e){
+            loginAttemptService.recordFailure(request.getEmail());
             throw new BaseException(ErrorCode.UNAUTHORIZED, "Invalid email or password");
         }
+        loginAttemptService.recordSuccess(request.getEmail());
 
         String roles = authentication.getAuthorities().stream()
                 .map(GrantedAuthority::getAuthority)
@@ -200,17 +206,20 @@ public class AuthServiceImpl implements AuthService {
 
     @Override
     public void sendVerificationCode(String email) {
-        // 1. 限流检查
-        String limitKey = SuperConstant.REDIS_EMAIL_LIMIT_PREFIX + email;
-        if(Boolean.TRUE.equals(redisTemplate.hasKey(limitKey))){
-            throw new BaseException(ErrorCode.TOO_MANY_REQUESTS,
-                    "Please wait 5 minutes before requesting another code");
-        }
-
-        // 2. 检查邮箱是否已注册
+        // 1. 检查邮箱是否已注册
         if(userRepository.existsByEmail(email)){
             throw new BaseException(ErrorCode.DUPLICATE_REQUEST,
                     "Email has already registered: " + email);
+        }
+
+        // 2. 限流：SET NX EX 一条命令原子完成"检查 + 占位"，并发请求只有一个能成功
+        //    (atomic check-and-set; the old hasKey + set let concurrent requests both pass)
+        String limitKey = SuperConstant.REDIS_EMAIL_LIMIT_PREFIX + email;
+        Boolean firstRequest = redisTemplate.opsForValue().setIfAbsent(
+                limitKey, "1", SuperConstant.EMAIL_LIMIT_TTL, TimeUnit.SECONDS);
+        if(!Boolean.TRUE.equals(firstRequest)){
+            throw new BaseException(ErrorCode.TOO_MANY_REQUESTS,
+                    "Please wait 5 minutes before requesting another code");
         }
 
         // 3. 生成6位随机验证码
@@ -225,17 +234,9 @@ public class AuthServiceImpl implements AuthService {
                 TimeUnit.SECONDS
         );
 
-        // 5. 设置限流TTL 5 mins for resend
-        redisTemplate.opsForValue().set(
-                limitKey,
-                "1",
-                SuperConstant.EMAIL_LIMIT_TTL,
-                TimeUnit.SECONDS
-        );
-
         sendEmail(email, code);
 
-        log.info("Verification code sent: email={}, code={}", email, code);
+        log.info("Verification code sent: email={}", email);
     }
 
     // -- helper --

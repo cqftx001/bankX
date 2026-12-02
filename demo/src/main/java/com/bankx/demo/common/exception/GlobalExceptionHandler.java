@@ -7,6 +7,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
@@ -21,6 +22,22 @@ import java.util.stream.Collectors;
 @Slf4j
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    /**
+     * Rate limit hit: 429 plus a Retry-After header telling the client how long to wait.
+     */
+    @ExceptionHandler(RateLimitExceededException.class)
+    public ResponseEntity<ResponseResult<Void>> handleRateLimitExceeded(RateLimitExceededException ex,
+                                                                        HttpServletRequest request) {
+        String requestId = RequestUtils.getOrCreateRequestId(request);
+        log.warn("Rate limit exceeded. requestId={}, uri={}, retryAfter={}s",
+                requestId, request.getRequestURI(), ex.getRetryAfterSeconds());
+
+        return ResponseEntity
+                .status(HttpStatus.TOO_MANY_REQUESTS)
+                .header(HttpHeaders.RETRY_AFTER, String.valueOf(ex.getRetryAfterSeconds()))
+                .body(ResponseResult.fail(ErrorCode.TOO_MANY_REQUESTS.getCode(), ex.getMessage(), requestId));
+    }
 
     /**
      * Handle all custom business exceptions.

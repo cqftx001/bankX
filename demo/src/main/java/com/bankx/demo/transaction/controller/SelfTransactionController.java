@@ -1,6 +1,7 @@
 package com.bankx.demo.transaction.controller;
 
 import com.bankx.demo.common.base.PageResult;
+import com.bankx.demo.common.ratelimit.RateLimit;
 import com.bankx.demo.transaction.dto.DepositRequest;
 import com.bankx.demo.transaction.dto.TransactionSearchRequest;
 import com.bankx.demo.transaction.dto.TransferRequest;
@@ -60,6 +61,7 @@ public class SelfTransactionController {
     }
 
     @PostMapping("/deposit")
+    @RateLimit(name = "money-movement", scope = RateLimit.Scope.USER, limit = 10, windowSeconds = 60)
     @Operation(summary = "Deposit funds into an account")
     @PreAuthorize("hasAuthority('TRANSACTION:CREATE')")
     public ResponseEntity<ResponseResult<TransactionVo>> deposit(
@@ -75,6 +77,7 @@ public class SelfTransactionController {
     }
 
     @PostMapping("/withdraw")
+    @RateLimit(name = "money-movement", scope = RateLimit.Scope.USER, limit = 10, windowSeconds = 60)
     @Operation(summary = "Withdraw funds from an account")
     @PreAuthorize("hasAuthority('TRANSACTION:CREATE')")
 
@@ -91,6 +94,7 @@ public class SelfTransactionController {
     }
 
     @PostMapping("/transfer")
+    @RateLimit(name = "money-movement", scope = RateLimit.Scope.USER, limit = 10, windowSeconds = 60)
     @Operation(summary = "Transfer funds between accounts")
     @PreAuthorize("hasAuthority('TRANSACTION:CREATE')")
     public ResponseEntity<ResponseResult<TransactionVo>> transfer(

@@ -3,7 +3,11 @@
 > 用途：面试时讲清楚 BankX 里 Redis 用在哪、为什么这样设计、踩过/考虑过哪些坑。
 > Purpose: explain where BankX uses Redis, why it is designed this way, and which pitfalls were considered.
 >
-> 状态 Status：§1 是现状审计；§2、§3 是**待实现的方案**（proposal），代码落地后会把"方案"改成"实现"并补上测试结果。
+> 状态 Status：§1 是改动前的审计；§2、§3 **已实现**（branch `feat/redis`），§4 缓存只做设计讲解、未落地。
+>
+> 代码地图 Code map：
+> - 分布式锁 Lock：`common/lock/AccountLockExecutor.java`、`transaction/service/impl/AccountLockingTransactionService.java`、`common/config/RedissonConfig.java`
+> - 限流 Rate limit：`resources/scripts/sliding_window_rate_limit.lua`、`common/ratelimit/*`、`security/service/impl/LoginAttemptService.java`、`common/config/WebMvcConfig.java`
 
 ---
 
@@ -18,7 +22,7 @@
 
 ---
 
-## 1. 现状审计 / Current-state audit
+## 1. 改动前审计 / Audit before this change
 
 | 能力 Capability | 现状 Status | 位置 Where |
 |---|---|---|
@@ -29,16 +33,16 @@
 
 Redis 现有用途 / Existing Redis usage：`token:{userId}`（登录态）、`blacklist:{token}`（登出黑名单，`JwtAuthenticationFilter.java:48`）、`email:code*` / `email:limit*`（验证码与重发限制）。
 
-### 审计中发现的小问题 / Small issues found
+### 审计中发现的小问题 / Small issues found（✅ = 本分支已修）
 
-1. **限流非原子 Non-atomic limiter**：`hasKey` 再 `set`，两个并发请求可以同时通过检查，各发一封邮件。应改为一条 `SET key 1 NX EX 300`，返回 false 即拒绝。
+1. ✅ **限流非原子 Non-atomic limiter**：`hasKey` 再 `set`，两个并发请求可以同时通过检查，各发一封邮件。应改为一条 `SET key 1 NX EX 300`，返回 false 即拒绝。
    *Check-then-set lets two concurrent requests both pass; use a single `SET NX EX`.*
-2. **登录无限流 No login throttling**：`/api/v1/auth/login` 可以被无限次撞库/暴力破解。银行场景这是合规级问题。
+2. ✅ **登录无限流 No login throttling**：`/api/v1/auth/login` 可以被无限次撞库/暴力破解。银行场景这是合规级问题。
    *Unlimited password attempts — a compliance-level gap for a bank.*
-3. **Key 前缀缺冒号**：`email:code` / `email:limit` 后面直接拼邮箱，变成 `email:codea@b.com`，和 `email:change:` 风格不一致。
-4. **验证码写进日志**：`AuthServiceImpl` 里 `log.info("... code={}", code)`，生产环境属于敏感信息泄露。
-5. **未使用的常量**：`REDIS_FROZEN_USER_PREFIX` 定义了但没用 —— 冻结用户的 token 在过期前仍然有效。
-6. **幂等键未校验请求体**：同一个 key 换一个金额再发，会静默返回旧结果。Stripe 的做法是返回 422。可以存请求指纹（hash of amount/from/to）做比对。
+3. ✅ **Key 前缀缺冒号**：`email:code` / `email:limit` 后面直接拼邮箱，变成 `email:codea@b.com`，和 `email:change:` 风格不一致。
+4. ✅ **验证码写进日志**：`AuthServiceImpl` 里 `log.info("... code={}", code)`，生产环境属于敏感信息泄露。
+5. ⏳ **未使用的常量**：`REDIS_FROZEN_USER_PREFIX` 定义了但没用 —— 冻结用户的 token 在过期前仍然有效。
+6. ⏳ **幂等键未校验请求体**：同一个 key 换一个金额再发，会静默返回旧结果。Stripe 的做法是返回 422。可以存请求指纹（hash of amount/from/to）做比对。
    *Same key + different payload silently returns the old result; Stripe returns 422 instead.*
 
 ---
@@ -57,13 +61,16 @@ Redis 现有用途 / Existing Redis usage：`token:{userId}`（登录态）、`b
 ### 2.2 设计 / Design
 
 ```
-Controller
-  └─ AccountLockExecutor.runWithLocks([fromId, toId], () -> txService.transfer(...))
-        1. 账户 ID 排序（防死锁 / sorted to avoid deadlock）
+Controller → TransactionService (@Primary = AccountLockingTransactionService, 装饰器 decorator)
+  └─ AccountLockExecutor.executeWithAccountLocks([fromId, toId], () -> TransactionServiceImpl.transfer(...))
+        1. 账户 ID 去重 + 排序（防死锁 / sorted to avoid deadlock）
         2. Redisson MultiLock: lock:account:{id}，waitTime=3s，leaseTime 不设（启用 watchdog）
-        3. 调用 @Transactional 方法 → 事务提交
-        4. finally 释放锁（只释放自己持有的）
+        3. 调用 @Retryable + @Transactional 方法 → 事务提交（重试也全部发生在锁内）
+        4. finally 释放锁；若锁已丢失只记 warn（@Version 已兜底）
 ```
+
+为什么用**装饰器**而不是在 Controller 里加锁？所有调用 `TransactionService` 的地方（包括测试）自动拿到加锁版本，且天然保证锁在事务代理外层。
+*Why a decorator: every caller, including tests, gets the locked version, and the lock is guaranteed to sit outside the transactional proxy.*
 
 关键点 Key points：
 
@@ -71,8 +78,10 @@ Controller
   *If you unlock inside the transactional method, the commit hasn't happened yet and the next holder reads a stale balance.*
 - **多账户按序加锁 Ordered multi-lock**：转账同时锁 from/to，按 UUID 排序，与现有代码 `TransactionServiceImpl.java:174` 的思路一致。
 - **幂等检查放锁内 Idempotency check inside the lock**：拿锁后再查 `idempotency_key`，同 key 的重复请求会排队，然后直接返回第一次的结果。
-- **拿不到锁 Lock timeout**：等待 3 秒仍拿不到，返回 `429/503 + Retry-After`，而不是无限等待。
-- **实现选型 Implementation choice**：优先 Redisson（watchdog 自动续期、可重入、MultiLock 现成）。如果 Redisson 版本与 Spring Boot 4 不兼容，退回手写版：`SET lock:account:{id} {uuid} NX PX 30000` + Lua 校验 value 再删除 + 定时续期。手写版正好可以在面试里讲原理。
+- **拿不到锁 Lock timeout**：等待 3 秒（`bankx.lock.wait-ms`）仍拿不到，返回 `409 ACCOUNT_BUSY`，而不是无限等待。
+- **Redis 挂了 Redis down**：fail-open，直接执行业务，靠 `@Version` 保证正确性，并打 warn 日志。不能因为一个"效率锁"让全行停止转账。
+- **实现选型 Implementation choice**：Redisson 4.3.0 **核心包**，手动构建 `RedissonClient`（复用 `spring.data.redis.*`），没用 `redisson-spring-boot-starter`，避开与 Spring Boot 4 的兼容风险；开启 `lazyInitialization`，Redis 不在时应用照样能启动。
+  面试追问"Redisson 底层怎么实现"时可讲手写原理：`SET lock:account:{id} {uuid} NX PX 30000` 加锁 + Lua 校验 value 再删除 + 定时续期；Redisson 实际用 Hash 结构 `{clientId:threadId → 重入次数}` 实现可重入。
 
 ### 2.3 锁的坑 / Lock pitfalls
 
@@ -108,14 +117,21 @@ Controller
 - 转账高频调用：盗号后批量转出、脚本刷接口；限流是反欺诈的第一层。
 - 修复现有验证码限流的竞态问题。
 
-### 3.2 设计 / Design
+### 3.2 设计 / Design（已实现 implemented）
 
-- **登录 Login**：按 `email` 和按 `IP` 各一个计数器。15 分钟内失败 5 次 → 锁定该 email 15 分钟；成功登录清零。只统计**失败**次数，避免正常用户被误伤。
-  *Count failures per email and per IP; 5 failures in 15 min → lock for 15 min; reset on success.*
-- **转账/取款 Transfer & withdraw**：按 `userId` 做滑动窗口，例如每分钟 10 次。
-- **算法 Algorithm**：滑动窗口（ZSET：`ZREMRANGEBYSCORE` 清旧 → `ZCARD` 计数 → `ZADD` 当前请求 → `PEXPIRE`），全部放进一个 **Lua 脚本**保证原子性。
-  *Sliding window on a ZSET, all steps inside one Lua script for atomicity.*
-- **落地方式 Wiring**：自定义注解 `@RateLimit(key="...", limit=10, window=60)` + AOP 切面，Controller 上声明即可；超限返回 `429 Too Many Requests` + `Retry-After` 头。
+| 场景 | 维度 | 规则 | 位置 |
+|---|---|---|---|
+| 登录失败 Login failures | email | 15 分钟内失败 5 次 → 拒绝直到窗口滑出；成功登录清零 | `LoginAttemptService` |
+| 登录请求 Login requests | IP | 每分钟 20 次 | `AuthController#login` |
+| 发验证码 Send code | IP | 每小时 5 次（另有每邮箱 5 分钟 1 次的 `SET NX`） | `AuthController#sendCode` |
+| 存款/取款/转账 Money movement | userId | 三个接口**共享**每分钟 10 次 | `SelfTransactionController` |
+
+- **登录只统计失败次数**：正常用户不会被误伤；不存在的邮箱同样计数，响应一致，避免用户枚举。
+  *Only failures count; unknown emails are counted too, so lockout doesn't reveal which emails exist.*
+- **算法 Algorithm**：滑动窗口，ZSET + 一个 **Lua 脚本**（`ZREMRANGEBYSCORE` 清旧 → `ZCARD` → 条件 `ZADD` → `PEXPIRE`）。脚本有三种模式：`acquire`（未超限才计数，用于接口限流）、`peek`（只查不计，用于登录前检查）、`record`（必计数，用于记录失败）。
+- **时间取 Redis 服务器时间**：脚本内用 `redis.call('TIME')`，多台应用服务器时钟不一致也不影响窗口。
+  *Uses Redis server time inside the script, so app-server clock skew doesn't matter.*
+- **落地方式 Wiring**：自定义注解 `@RateLimit(name, scope, limit, windowSeconds)` + `HandlerInterceptor`（而不是 AOP：不需要额外引入 aspectj，且拦截器在 Security 过滤器之后执行，能拿到当前用户）。超限返回 `429 Too Many Requests` + `Retry-After` 头（秒）。
 
 ### 3.3 算法对比（面试常问）/ Algorithm comparison
 
@@ -132,7 +148,7 @@ Controller
 
 - **非原子 Non-atomic**：读-判断-写分开会被并发穿透 → 一律 Lua 或 `SET NX`。
 - **Redis 不可用时 Fail-open vs fail-closed**：登录限流 Redis 挂了怎么办？fail-open（放行）保可用性，fail-closed（拒绝）保安全。BankX 选择：**登录 fail-open + 告警**（否则 Redis 故障 = 全站无法登录），**转账 fail-open**，因为资金安全仍由 DB 保证。
-- **IP 维度的坑**：NAT/公司出口导致很多用户共享 IP；反向代理后要取 `X-Forwarded-For` 并信任链校验，否则攻击者可伪造。
+- **IP 维度的坑**：NAT/公司出口导致很多用户共享 IP，所以登录 IP 阈值放宽到 20/min，真正的防线是按 email 的失败计数。代码用 `request.getRemoteAddr()`，部署在负载均衡后面时要配 `server.forward-headers-strategy=framework`，只信任可信代理的 `X-Forwarded-For`；直接读该 header 会被伪造。
 - **用户枚举 User enumeration**：锁定提示不要暴露"该邮箱存在"。
 
 ---
@@ -208,9 +224,16 @@ EN: Penetration is querying non-existent data (cache nulls, Bloom filter); break
 
 ---
 
-## 6. 待办 / TODO
+## 6. 验证结果 / Verification so far
 
-- [ ] 方案确认后实现 A（分布式锁）与 B（限流）
-- [ ] 并发测试：热点账户 100 并发扣款，对比"仅乐观锁"与"锁 + 乐观锁"的成功率与 P99
-- [ ] 限流测试：登录连续失败 6 次被拒；1 分钟内第 11 次转账被拒
-- [ ] 修复 §1 小问题（原子 `SET NX`、key 冒号、日志脱敏）
+- 现有 `TransactionConcurrencyIntegrationTest`（4 个用例）在本地 Redis 7 下全部通过。双向并发转账用例中 **20/20 笔转账全部成功、0 次乐观锁冲突**，Redis `MONITOR` 可见 `lock:account:*` 加解锁命令。
+  *All 4 existing concurrency tests pass; in the bidirectional transfer test 20/20 transfers succeeded with zero optimistic-lock conflicts.*
+- Lua 脚本用 `redis-cli --eval` 手测：limit=3 时第 4 次 `acquire` 返回约 60000ms 等待；`record`/`peek` 行为符合预期。
+- 注意：仓库里 `admin/` 和 `pagination/` 两组测试在 main 分支上就编译不过（引用了已不存在的 `AdminServiceImpl`、`PageResult#getTotalElements` 等），与本次改动无关。
+
+## 7. 待办 / TODO
+
+- [ ] 对比测试：热点账户 100 并发扣款，"仅乐观锁" vs "锁 + 乐观锁"的成功率与 P99（面试可以报数字）
+- [ ] 限流集成测试：登录连续失败 6 次被 429；1 分钟内第 11 次转账被 429 且带 `Retry-After`
+- [ ] 锁的故障测试：停掉 Redis 后转账仍成功（fail-open）
+- [ ] §1 剩余：冻结用户的 token 即时失效；幂等键校验请求指纹

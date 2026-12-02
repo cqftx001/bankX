@@ -1,5 +1,6 @@
 package com.bankx.demo.security.controller;
 
+import com.bankx.demo.common.ratelimit.RateLimit;
 import com.bankx.demo.common.base.ResponseResult;
 import com.bankx.demo.common.enums.ErrorCode;
 import com.bankx.demo.common.exception.BaseException;
@@ -58,6 +59,7 @@ public class AuthController {
      *   Authorization: Bearer <token>
      */
     @PostMapping("/login")
+    @RateLimit(name = "login", scope = RateLimit.Scope.IP, limit = 20, windowSeconds = 60)
     @Operation(summary = "Login an existing customer")
     public ResponseEntity<ResponseResult<AuthResponse>> login(
         @Valid @RequestBody LoginRequest req,
@@ -86,6 +88,7 @@ public class AuthController {
     }
 
     @PostMapping("/send-code")
+    @RateLimit(name = "send-code", scope = RateLimit.Scope.IP, limit = 5, windowSeconds = 3600)
     @Operation(summary = "Send verification code to email")
     public ResponseEntity<ResponseResult<Void>> sendVerification(
         @RequestParam @Email(message = "Invalid email format") String email,

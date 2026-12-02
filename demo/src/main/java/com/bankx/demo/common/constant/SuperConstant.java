@@ -16,13 +16,19 @@ public class SuperConstant {
     public static final String REDIS_FROZEN_USER_PREFIX = "user:frozen:";
 
     // Email 验证码
-    public static final String REDIS_EMAIL_CODE_PREFIX = "email:code";
-    public static final String REDIS_EMAIL_LIMIT_PREFIX = "email:limit";
+    public static final String REDIS_EMAIL_CODE_PREFIX = "email:code:";
+    public static final String REDIS_EMAIL_LIMIT_PREFIX = "email:limit:";
     public static final String EMAIL_CHANGE_PREFIX = "email:change:";
 
 
     public static final long EMAIL_CODE_TTL = 30 * 60L;          // 验证码有效期30分钟
     public static final long EMAIL_LIMIT_TTL = 5 * 60L;         // 发送间隔限制300s
+
+    // Rate limiting (sliding window) / 限流
+    public static final String REDIS_RATE_LIMIT_PREFIX = "ratelimit:";
+    public static final String REDIS_LOGIN_FAIL_PREFIX = "ratelimit:login:fail:";
+    public static final int LOGIN_MAX_FAILURES = 5;                    // 15 分钟内最多失败 5 次
+    public static final long LOGIN_FAILURE_WINDOW_MS = 15 * 60 * 1000L;
 
 
 

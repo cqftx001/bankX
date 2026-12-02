@@ -15,6 +15,7 @@ public enum ErrorCode {
     RESOURCE_NOT_FOUND("1004", "Resource not found", HttpStatus.NOT_FOUND),
     DUPLICATE_REQUEST("1005", "Duplicate request", HttpStatus.CONFLICT),
     OPTIMISTIC_LOCK_CONFLICT("1006", "Optimistic lock conflict", HttpStatus.CONFLICT),
+    ACCOUNT_BUSY("1007", "Account is busy with another operation, please retry", HttpStatus.CONFLICT),
 
     USER_NOT_FOUND("2001", "User not found", HttpStatus.NOT_FOUND),
     ACCOUNT_NOT_FOUND("2002", "Account not found", HttpStatus.NOT_FOUND),
