@@ -1,5 +1,6 @@
 package com.bankx.demo.transaction.controller;
 
+import com.bankx.demo.common.audit.Audited;
 import com.bankx.demo.common.base.ResponseResult;
 import com.bankx.demo.common.utils.RequestUtils;
 import com.bankx.demo.security.model.CustomUserDetails;
@@ -29,6 +30,7 @@ public class AdminTransactionController {
 
     private final TransactionService transactionService;
     @PostMapping("/{transactionId}/reverse")
+    @Audited(action = "TRANSACTION_REVERSE", resourceType = "TRANSACTION", resourceId = "#transactionId", detail = "#reverseTransactionRequest.reason()")
     @PreAuthorize("hasAuthority('TRANSACTION:REVERSE')")
     public ResponseEntity<ResponseResult<TransactionVo>> reverseTransaction(
             @AuthenticationPrincipal CustomUserDetails userDetails,

@@ -1,5 +1,6 @@
 package com.bankx.demo.user.controller;
 
+import com.bankx.demo.common.audit.Audited;
 import com.bankx.demo.common.base.PageResult;
 import com.bankx.demo.common.base.ResponseResult;
 import com.bankx.demo.common.utils.RequestUtils;
@@ -57,6 +58,7 @@ public class AdminUserController {
     }
 
     @PatchMapping("/{userId}/freeze")
+    @Audited(action = "USER_FREEZE", resourceType = "USER", resourceId = "#userId", detail = "#body.reason")
     @Operation(summary = "Freeze a user and revoke all of their sessions")
     @PreAuthorize("hasAuthority('USER:FREEZE')")
     public ResponseEntity<ResponseResult<AdminUserVo>> freezeUser(
@@ -70,6 +72,7 @@ public class AdminUserController {
     }
 
     @PatchMapping("/{userId}/unfreeze")
+    @Audited(action = "USER_UNFREEZE", resourceType = "USER", resourceId = "#userId", detail = "#body.reason")
     @Operation(summary = "Unfreeze a user")
     @PreAuthorize("hasAuthority('USER:UNFREEZE')")
     public ResponseEntity<ResponseResult<AdminUserVo>> unfreezeUser(
@@ -83,6 +86,7 @@ public class AdminUserController {
     }
 
     @PatchMapping("/{userId}/role")
+    @Audited(action = "USER_ASSIGN_ROLE", resourceType = "USER", resourceId = "#userId", detail = "'role=' + #body.role")
     @Operation(summary = "Replace a user's role and revoke their sessions")
     @PreAuthorize("hasAuthority('USER:ASSIGN_ROLE')")
     public ResponseEntity<ResponseResult<AdminUserVo>> assignRole(

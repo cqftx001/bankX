@@ -112,6 +112,12 @@
 			<artifactId>spring-boot-starter-mail</artifactId>
 		</dependency>
 
+		<!-- AspectJ: @Audited audit-log aspect -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-aspectj</artifactId>
+		</dependency>
+
 		<!-- Redisson: distributed lock (watchdog lease renewal, MultiLock) -->
 		<dependency>
 			<groupId>org.redisson</groupId>

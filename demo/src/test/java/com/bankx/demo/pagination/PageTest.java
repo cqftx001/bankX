@@ -40,7 +40,7 @@ public class PageTest {
         transactionRepository = mock(TransactionRepository.class);
         accountRepository = mock(AccountRepository.class);
 
-        transactionService = new TransactionServiceImpl(transactionRepository, accountRepository);
+        transactionService = new TransactionServiceImpl(transactionRepository, accountRepository, mock(com.bankx.demo.ledger.service.LedgerService.class));
     }
 
     @Test
