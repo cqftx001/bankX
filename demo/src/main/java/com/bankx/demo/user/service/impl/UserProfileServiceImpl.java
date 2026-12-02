@@ -137,8 +137,11 @@ public class UserProfileServiceImpl implements UserProfileService {
 
         // 限流检查
         String limitKey = SuperConstant.REDIS_EMAIL_LIMIT_PREFIX + newEmail;
-        if(Boolean.TRUE.equals(redisTemplate.hasKey(limitKey))){
-            throw new BaseException(ErrorCode.INVALID_REQUEST,
+        // SET NX EX: atomic check-and-set, so concurrent requests cannot both pass
+        Boolean firstRequest = redisTemplate.opsForValue().setIfAbsent(
+                limitKey, "1", SuperConstant.EMAIL_LIMIT_TTL, TimeUnit.SECONDS);
+        if(!Boolean.TRUE.equals(firstRequest)){
+            throw new BaseException(ErrorCode.TOO_MANY_REQUESTS,
                     "Please wait 300 seconds before requesting another code");
         }
 
@@ -162,10 +165,6 @@ public class UserProfileServiceImpl implements UserProfileService {
             throw new BaseException(ErrorCode.INTERNAL_SERVER_ERROR,
                     "Failed to serialize email change data");
         }
-
-        redisTemplate.opsForValue().set(
-                limitKey, "1", SuperConstant.EMAIL_LIMIT_TTL, TimeUnit.SECONDS
-        );
 
         // 发送验证码
         sendEmailChangeCode(newEmail, code);

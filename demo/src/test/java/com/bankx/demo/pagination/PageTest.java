@@ -40,7 +40,7 @@ public class PageTest {
         transactionRepository = mock(TransactionRepository.class);
         accountRepository = mock(AccountRepository.class);
 
-        transactionService = new TransactionServiceImpl(transactionRepository, accountRepository);
+        transactionService = new TransactionServiceImpl(transactionRepository, accountRepository, mock(com.bankx.demo.ledger.service.LedgerService.class));
     }
 
     @Test
@@ -91,10 +91,6 @@ public class PageTest {
         // Assert
         assertThat(result).isNotNull();
 
-        /*
-         * 根据你的 PageResult 字段名调整这里。
-         * 常见写法可能是 getContent(), getItems(), getRecords(), getData()。
-         */
         assertThat(result.getItems()).hasSize(2);
 
         assertThat(result.getItems().get(0).getTransactionNumber())
@@ -109,14 +105,11 @@ public class PageTest {
         assertThat(result.getItems().get(1).getTransactionNumber())
                 .isEqualTo("BKX002");
 
-        /*
-         * 根据你的 PageResult 字段名调整。
-         * 如果 PageResult 里面叫 totalElements / total / page / size，
-         * 改成对应 getter 即可。
-         */
-        assertThat(result.getTotalElements()).isEqualTo(5);
-        assertThat(result.getPage()).isEqualTo(0);
-        assertThat(result.getSize()).isEqualTo(2);
+        assertThat(result.getTotal()).isEqualTo(5);
+        assertThat(result.getPageNumber()).isEqualTo(1);   // API contract is 1-based (PageResult.from)
+        assertThat(result.getTotalPages()).isEqualTo(3);
+        assertThat(result.isHasNext()).isTrue();
+        assertThat(result.getPageSize()).isEqualTo(2);
 
         verify(transactionRepository, times(1))
                 .findAll(any(Specification.class), eq(pageable));

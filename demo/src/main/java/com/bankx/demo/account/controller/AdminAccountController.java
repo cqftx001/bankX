@@ -1,5 +1,6 @@
 package com.bankx.demo.account.controller;
 
+import com.bankx.demo.common.audit.Audited;
 import com.bankx.demo.account.service.AccountService;
 import com.bankx.demo.account.vo.AccountVo;
 import com.bankx.demo.common.base.ResponseResult;
@@ -30,6 +31,7 @@ public class AdminAccountController {
     private final AccountService accountService;
 
     @PatchMapping("/{accountId}/unfreeze")
+    @Audited(action = "ACCOUNT_UNFREEZE", resourceType = "ACCOUNT", resourceId = "#accountId")
     @Operation(summary = "Unfreeze account")
     @PreAuthorize("hasAuthority('ACCOUNT:UNFREEZE')")
     public ResponseEntity<ResponseResult<AccountVo>> unfreezeAccount(
@@ -44,6 +46,7 @@ public class AdminAccountController {
 
     // soft delete account, just mark it as closed, not actually delete the record in database
     @PatchMapping("/{accountId}/close")
+    @Audited(action = "ACCOUNT_CLOSE", resourceType = "ACCOUNT", resourceId = "#accountId")
     @Operation(summary = "Close account")
     @PreAuthorize("hasAuthority('ACCOUNT:CLOSE')")
     public ResponseEntity<ResponseResult<AccountVo>> closeAccount(
@@ -57,6 +60,7 @@ public class AdminAccountController {
     }
 
     @PatchMapping("/{accountId}/unclose")
+    @Audited(action = "ACCOUNT_UNCLOSE", resourceType = "ACCOUNT", resourceId = "#accountId")
     @Operation(summary = "Unclose account")
     @PreAuthorize("hasAuthority('ACCOUNT:CLOSE')")
     public ResponseEntity<ResponseResult<AccountVo>> uncloseAccount(

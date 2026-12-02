@@ -1,5 +1,6 @@
 package com.bankx.demo.account.controller;
 
+import com.bankx.demo.common.audit.Audited;
 import com.bankx.demo.account.service.AccountService;
 import com.bankx.demo.account.vo.AccountVo;
 import com.bankx.demo.common.base.ResponseResult;
@@ -29,6 +30,7 @@ public class ManagerAccountController {
 
     private final AccountService accountService;
     @PatchMapping("/{accountId}/freeze")
+    @Audited(action = "ACCOUNT_FREEZE", resourceType = "ACCOUNT", resourceId = "#accountId")
     @Operation(summary = "Freeze account")
     @PreAuthorize("hasAuthority('ACCOUNT:FREEZE')")
     public ResponseEntity<ResponseResult<AccountVo>> freezeAccount(

@@ -44,7 +44,7 @@ public class DataInitializer implements CommandLineRunner {
             ),
             ResourceEnum.USER, List.of(
                     ActionEnum.READ_OWN, ActionEnum.READ_ALL, ActionEnum.CREATE, ActionEnum.UPDATE, ActionEnum.DELETE,
-                    ActionEnum.ASSIGN_ROLE, ActionEnum.FREEZE
+                    ActionEnum.ASSIGN_ROLE, ActionEnum.FREEZE, ActionEnum.UNFREEZE
             ),
             ResourceEnum.USER_PROFILE, List.of(
                     ActionEnum.READ_OWN, ActionEnum.UPDATE, ActionEnum.UPDATE_ALL
@@ -79,7 +79,7 @@ public class DataInitializer implements CommandLineRunner {
                     "AUDIT_LOG:READ", "AUDIT_LOG:EXPORT",
                     // User 管理 — 细粒度，每个操作单独控制
                     "USER:READ_OWN", "USER:READ_ALL", "USER:CREATE",
-                    "USER:UPDATE", "USER:DELETE", "USER:ASSIGN_ROLE", "USER:FREEZE",
+                    "USER:UPDATE", "USER:DELETE", "USER:ASSIGN_ROLE", "USER:FREEZE", "USER:UNFREEZE",
                     // Profile
                     "USER_PROFILE:READ_OWN", "USER_PROFILE:UPDATE", "USER_PROFILE:UPDATE_ALL"
             )

@@ -1,6 +1,8 @@
 package com.bankx.demo.transaction.controller;
 
+import com.bankx.demo.common.audit.Audited;
 import com.bankx.demo.common.base.PageResult;
+import com.bankx.demo.common.ratelimit.RateLimit;
 import com.bankx.demo.transaction.dto.DepositRequest;
 import com.bankx.demo.transaction.dto.TransactionSearchRequest;
 import com.bankx.demo.transaction.dto.TransferRequest;
@@ -60,6 +62,8 @@ public class SelfTransactionController {
     }
 
     @PostMapping("/deposit")
+    @Audited(action = "DEPOSIT", resourceType = "TRANSACTION", resourceId = "#result?.body?.data?.id", detail = "'account=' + #req.toAccountId + ', amount=' + #req.amount + ', key=' + #req.idempotencyKey")
+    @RateLimit(name = "money-movement", scope = RateLimit.Scope.USER, limit = 10, windowSeconds = 60)
     @Operation(summary = "Deposit funds into an account")
     @PreAuthorize("hasAuthority('TRANSACTION:CREATE')")
     public ResponseEntity<ResponseResult<TransactionVo>> deposit(
@@ -75,6 +79,8 @@ public class SelfTransactionController {
     }
 
     @PostMapping("/withdraw")
+    @Audited(action = "WITHDRAW", resourceType = "TRANSACTION", resourceId = "#result?.body?.data?.id", detail = "'account=' + #req.fromAccountId + ', amount=' + #req.amount + ', key=' + #req.idempotencyKey")
+    @RateLimit(name = "money-movement", scope = RateLimit.Scope.USER, limit = 10, windowSeconds = 60)
     @Operation(summary = "Withdraw funds from an account")
     @PreAuthorize("hasAuthority('TRANSACTION:CREATE')")
 
@@ -91,6 +97,8 @@ public class SelfTransactionController {
     }
 
     @PostMapping("/transfer")
+    @Audited(action = "TRANSFER", resourceType = "TRANSACTION", resourceId = "#result?.body?.data?.id", detail = "'account=' + #req.fromAccountId + ', to=' + #req.toAccountId + ', amount=' + #req.amount + ', key=' + #req.idempotencyKey")
+    @RateLimit(name = "money-movement", scope = RateLimit.Scope.USER, limit = 10, windowSeconds = 60)
     @Operation(summary = "Transfer funds between accounts")
     @PreAuthorize("hasAuthority('TRANSACTION:CREATE')")
     public ResponseEntity<ResponseResult<TransactionVo>> transfer(

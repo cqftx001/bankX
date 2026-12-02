@@ -6,6 +6,7 @@ import com.bankx.demo.common.base.PageResult;
 import com.bankx.demo.common.enums.*;
 import com.bankx.demo.common.exception.BaseException;
 import com.bankx.demo.common.utils.PageableUtils;
+import com.bankx.demo.ledger.service.LedgerService;
 import com.bankx.demo.transaction.dto.*;
 import com.bankx.demo.transaction.entity.Transaction;
 import com.bankx.demo.transaction.repository.TransactionRepository;
@@ -38,6 +39,7 @@ public class TransactionServiceImpl implements TransactionService {
 
     private final TransactionRepository transactionRepository;
     private final AccountRepository accountRepository;
+    private final LedgerService ledgerService;
 
     // ════════════════════════════════════════════════════════════
     // paginated search
@@ -109,6 +111,7 @@ public class TransactionServiceImpl implements TransactionService {
         // whole transaction, including the balance changes, rolls back. @Retryable then
         // re-runs the method in a new transaction, where checkIdempotency returns the winner.
         transactionRepository.saveAndFlush(tx);
+        ledgerService.record(tx);
 
         log.info("Deposit completed: txId={}, accountId={}, amount={}",
                 tx.getId(), toAccount.getId(), request.getAmount());
@@ -151,6 +154,7 @@ public class TransactionServiceImpl implements TransactionService {
         // whole transaction, including the balance changes, rolls back. @Retryable then
         // re-runs the method in a new transaction, where checkIdempotency returns the winner.
         transactionRepository.saveAndFlush(tx);
+        ledgerService.record(tx);
 
         log.info("Withdrawal completed: txId={}, accountId={}, amount={}",
                 tx.getId(), fromAccount.getId(), request.getAmount());
@@ -209,6 +213,7 @@ public class TransactionServiceImpl implements TransactionService {
         // whole transaction, including the balance changes, rolls back. @Retryable then
         // re-runs the method in a new transaction, where checkIdempotency returns the winner.
         transactionRepository.saveAndFlush(tx);
+        ledgerService.record(tx);
 
         log.info("Transfer completed: txId={}, from={}, to={}, amount={}",
                 tx.getId(), fromAccount.getId(), toAccount.getId(), request.getAmount());
@@ -394,6 +399,8 @@ public class TransactionServiceImpl implements TransactionService {
         reversalTx.setReversedBy(null);
 
         transactionRepository.save(reversalTx);
+        // Reversal has swapped from/to, so the ledger posts the mirror of the original entries
+        ledgerService.record(reversalTx);
 
         // Mark the ORIGINAL transaction as reversed (audit trail)
         originalTx.setReversed(true);

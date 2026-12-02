@@ -7,9 +7,11 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -21,6 +23,22 @@ import java.util.stream.Collectors;
 @Slf4j
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    /**
+     * Rate limit hit: 429 plus a Retry-After header telling the client how long to wait.
+     */
+    @ExceptionHandler(RateLimitExceededException.class)
+    public ResponseEntity<ResponseResult<Void>> handleRateLimitExceeded(RateLimitExceededException ex,
+                                                                        HttpServletRequest request) {
+        String requestId = RequestUtils.getOrCreateRequestId(request);
+        log.warn("Rate limit exceeded. requestId={}, uri={}, retryAfter={}s",
+                requestId, request.getRequestURI(), ex.getRetryAfterSeconds());
+
+        return ResponseEntity
+                .status(HttpStatus.TOO_MANY_REQUESTS)
+                .header(HttpHeaders.RETRY_AFTER, String.valueOf(ex.getRetryAfterSeconds()))
+                .body(ResponseResult.fail(ErrorCode.TOO_MANY_REQUESTS.getCode(), ex.getMessage(), requestId));
+    }
 
     /**
      * Handle all custom business exceptions.
@@ -157,6 +175,21 @@ public class GlobalExceptionHandler {
      * @param request current HTTP request
      * @return standardized internal server error response
      */
+    /**
+     * @PreAuthorize denials are thrown inside the controller call, so they reach this advice
+     * before Spring Security's ExceptionTranslationFilter. Without this handler they fell into
+     * the catch-all below and came back as 500 instead of 403.
+     */
+    @ExceptionHandler(AccessDeniedException.class)
+    public ResponseEntity<ResponseResult<Void>> handleAccessDenied(AccessDeniedException ex,
+                                                                   HttpServletRequest request) {
+        String requestId = RequestUtils.getOrCreateRequestId(request);
+        log.warn("Access denied. requestId={}, uri={}", requestId, request.getRequestURI());
+        return ResponseEntity
+                .status(HttpStatus.FORBIDDEN)
+                .body(ResponseResult.fail(ErrorCode.FORBIDDEN.getCode(), "Access denied", requestId));
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ResponseResult<Void>> handleException(Exception ex, HttpServletRequest request){
 
