@@ -1,0 +1,10 @@
+# Build output
+target/
+*.class
+
+# Local secrets and runtime files
+.env
+dump.rdb
+
+# OS
+.DS_Store

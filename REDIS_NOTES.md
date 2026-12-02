@@ -239,11 +239,9 @@ EN: Penetration is querying non-existent data (cache nulls, Bloom filter); break
 
 ```bash
 cd demo
-mvn test -Dtest='AccountLock*,SlidingWindow*,RateLimitEndpoint*,TransactionConcurrency*'
+mvn test        # 全量；benchmark 默认跳过
 ```
 
-> 注意：`admin/` 和 `pagination/` 两组测试在 main 分支上就编译不过（引用了已删除的 `AdminServiceImpl`、`PageResult#getTotalElements`），且 `target/` 被提交进了 git，里面的旧 class 会干扰 surefire。建议之后单独清理：修复或删除这两组测试，并把 `target/` 加进 `.gitignore`。
->
 > 测试中顺带修复了一个问题：登录时只捕获了 `BadCredentialsException`，不存在的邮箱会走另一条异常路径。现在统一捕获 `AuthenticationException`，两种情况都返回同样的 401 并计入失败次数。
 
 ## 7. 压测数字怎么来、怎么讲 / Where the numbers come from
@@ -290,4 +288,4 @@ mvn test -Dtest=HotAccountContentionBenchmark -Dbenchmark=true -Dbench.threads=1
 
 - [ ] 在自己机器上用 Postgres 跑 benchmark，把真实数字填进 §7.4
 - [ ] §1 剩余：冻结用户的 token 即时失效；幂等键校验请求指纹
-- [ ] 清理：修复或删除编译不过的 `admin/`、`pagination/` 测试；`target/` 移出 git
+- [x] 清理：删除测试已移除模块的 `admin/` 测试，修好 `PageTest`，`target/` 移出 git 并加 `.gitignore`
