@@ -13,7 +13,8 @@ public class SuperConstant {
     // Redis Key prefix
     public static final String REDIS_TOKEN_PREFIX = "token:";
     public static final String REDIS_BLACKLIST_PREFIX = "blacklist:";
-    public static final String REDIS_FROZEN_USER_PREFIX = "user:frozen:";
+    // Tokens of this user issued before the stored epoch-ms are rejected (freeze / role change)
+    public static final String REDIS_TOKEN_REVOKED_BEFORE_PREFIX = "auth:revoked-before:";
 
     // Email 验证码
     public static final String REDIS_EMAIL_CODE_PREFIX = "email:code:";

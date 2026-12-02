@@ -41,7 +41,7 @@ Redis 现有用途 / Existing Redis usage：`token:{userId}`（登录态）、`b
    *Unlimited password attempts — a compliance-level gap for a bank.*
 3. ✅ **Key 前缀缺冒号**：`email:code` / `email:limit` 后面直接拼邮箱，变成 `email:codea@b.com`，和 `email:change:` 风格不一致。
 4. ✅ **验证码写进日志**：`AuthServiceImpl` 里 `log.info("... code={}", code)`，生产环境属于敏感信息泄露。
-5. ⏳ **未使用的常量**：`REDIS_FROZEN_USER_PREFIX` 定义了但没用 —— 冻结用户的 token 在过期前仍然有效。
+5. ✅ **未使用的常量**：`REDIS_FROZEN_USER_PREFIX` 定义了但没用 —— 冻结用户的 token 在过期前仍然有效。
 6. ⏳ **幂等键未校验请求体**：同一个 key 换一个金额再发，会静默返回旧结果。Stripe 的做法是返回 422。可以存请求指纹（hash of amount/from/to）做比对。
    *Same key + different payload silently returns the old result; Stripe returns 422 instead.*
 
@@ -152,6 +152,21 @@ Controller → TransactionService (@Primary = AccountLockingTransactionService, 
 - **用户枚举 User enumeration**：锁定提示不要暴露"该邮箱存在"。
 
 ---
+
+## 3.5 附：JWT 即时吊销 / Instant JWT revocation
+
+**问题 Problem**：JWT 是无状态的。管理员冻结用户或修改角色后，用户手里的旧 token 在过期前（1 小时）仍然有效，而且旧角色就写在 token 的 claims 里。
+*JWTs are stateless: after a freeze or role change, the old token keeps working, with the old roles baked into its claims, until it expires.*
+
+**做法 Approach**：每个用户存一个时间戳 `auth:revoked-before:{userId}`（TTL = JWT 有效期），`JwtAuthenticationFilter` 拒绝 `iat` 早于它的 token。冻结或改角色时，**在事务提交后**写入这个时间戳（`TransactionSynchronization.afterCommit`），这样回滚的操作不会把人踢下线。
+*Store one timestamp per user; the filter rejects tokens issued before it. Written after the DB commit, so a rolled-back change never logs anyone out.*
+
+**取舍 Trade-offs**
+- 和"每个 token 拉黑"相比：吊销一个用户的所有设备只需要写一个 key，不用记录他签发过哪些 token。
+- 代价：每个请求多一次 Redis `GET`（O(1)，亚毫秒级）。纯无状态 JWT 做不到即时吊销，这是必须付的成本。另一种做法是缩短 access token 有效期并配合 refresh token。
+- `iat` 只精确到秒，所以吊销时间**向上取整**到下一秒：吊销那一秒内新签发的 token 也会被拒（用户隔一秒重新登录即可），宁可误伤，也不放过吊销前签发的 token。
+
+代码 Code：`security/service/TokenRevocationService.java`、`security/filter/JwtAuthenticationFilter.java`、`user/service/impl/AdminUserServiceImpl.java`
 
 ## 4. 缓存：为什么暂时不缓存余额 / Caching: why balances are not cached
 
@@ -287,5 +302,6 @@ mvn test -Dtest=HotAccountContentionBenchmark -Dbenchmark=true -Dbench.threads=1
 ## 8. 待办 / TODO
 
 - [ ] 在自己机器上用 Postgres 跑 benchmark，把真实数字填进 §7.4
-- [ ] §1 剩余：冻结用户的 token 即时失效；幂等键校验请求指纹
+- [x] 冻结用户的 token 即时失效（§3.5）
+- [ ] 幂等键校验请求指纹
 - [x] 清理：删除测试已移除模块的 `admin/` 测试，修好 `PageTest`，`target/` 移出 git 并加 `.gitignore`

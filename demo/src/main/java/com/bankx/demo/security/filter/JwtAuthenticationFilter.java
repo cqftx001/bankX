@@ -4,6 +4,7 @@ import com.bankx.demo.common.constant.SuperConstant;
 import com.bankx.demo.common.enums.ErrorCode;
 import com.bankx.demo.common.utils.JwtUtils;
 import com.bankx.demo.security.model.CustomUserDetails;
+import com.bankx.demo.security.service.TokenRevocationService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import jakarta.servlet.FilterChain;
@@ -33,6 +34,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtUtils jwtUtil;
     private final StringRedisTemplate redisTemplate;
+    private final TokenRevocationService tokenRevocationService;
 
 
     @Override
@@ -44,21 +46,18 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         String token = jwtUtil.extractToken(request);
 
         if(token != null && jwtUtil.isValid(token)){
-            // blacklist check
+            // blacklist check (single token, set on logout / email change)
             String blackListKey = SuperConstant.REDIS_BLACKLIST_PREFIX + token;
             if (Boolean.TRUE.equals(redisTemplate.hasKey(blackListKey))) {
                 log.warn("Blacklisted token used, uri={}", request.getRequestURI());
+                writeUnauthorized(request, response, "Token has been invalidated, please login again");
+                return;
+            }
 
-                Map<String, Object> body = new LinkedHashMap<>();
-                body.put("code", ErrorCode.UNAUTHORIZED.getCode());
-                body.put("message", "Token has been invalidated, please login again");
-                body.put("data", null);
-                body.put("timestamp", LocalDateTime.now().toString());
-                body.put("requestId", JwtUtils.resolveRequestId(request));
-
-                new ObjectMapper()
-                        .registerModule(new JavaTimeModule())
-                        .writeValue(response.getOutputStream(), body);
+            // per-user revocation check (all tokens issued before a freeze / role change)
+            if (tokenRevocationService.isRevoked(jwtUtil.extractUserId(token), jwtUtil.extractIssuedAt(token))) {
+                log.warn("Revoked token used, uri={}", request.getRequestURI());
+                writeUnauthorized(request, response, "Session revoked, please login again");
                 return;
             }
 
@@ -87,6 +86,22 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     }
 
     // —— helper ————————————————————————————————————————————————
+    private void writeUnauthorized(HttpServletRequest request, HttpServletResponse response, String message)
+            throws IOException {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("code", ErrorCode.UNAUTHORIZED.getCode());
+        body.put("message", message);
+        body.put("data", null);
+        body.put("timestamp", LocalDateTime.now().toString());
+        body.put("requestId", JwtUtils.resolveRequestId(request));
+
+        response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+        response.setContentType("application/json;charset=UTF-8");
+        new ObjectMapper()
+                .registerModule(new JavaTimeModule())
+                .writeValue(response.getOutputStream(), body);
+    }
+
     private List<SimpleGrantedAuthority> parseAuthorities(String roleString){
         if(!StringUtils.hasText(roleString)) return List.of();
 

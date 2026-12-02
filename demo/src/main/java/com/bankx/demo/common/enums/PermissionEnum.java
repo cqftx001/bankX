@@ -26,6 +26,7 @@ public enum PermissionEnum {
     USER_DELETE(ResourceEnum.USER, ActionEnum.DELETE, "删除用户"),
     USER_ASSIGN_ROLE(ResourceEnum.USER, ActionEnum.ASSIGN_ROLE, "分配角色"),
     USER_FREEZE(ResourceEnum.USER, ActionEnum.FREEZE, "冻结用户"),
+    USER_UNFREEZE(ResourceEnum.USER, ActionEnum.UNFREEZE, "解冻用户"),
     USER_PROFILE_READ(ResourceEnum.USER_PROFILE, ActionEnum.READ, "查看用户资料"),
     USER_PROFILE_UPDATE(ResourceEnum.USER_PROFILE, ActionEnum.UPDATE, "修改用户资料");
 

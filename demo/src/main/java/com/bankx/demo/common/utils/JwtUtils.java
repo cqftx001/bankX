@@ -59,6 +59,10 @@ public final class JwtUtils {
         return parseClaims(token).get("roles", String.class);
     }
 
+    public Date extractIssuedAt(String token){
+        return parseClaims(token).getIssuedAt();
+    }
+
     public Date extractExpiration(String token){
         return parseClaims(token).getExpiration();
     }
