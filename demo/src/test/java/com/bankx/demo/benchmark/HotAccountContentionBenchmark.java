@@ -17,6 +17,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.retry.RetryCallback;
+import org.springframework.retry.RetryContext;
+import org.springframework.retry.RetryListener;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.test.context.ActiveProfiles;
 
@@ -57,6 +62,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  *   -Dspring.datasource.driver-class-name=org.postgresql.Driver
  *   -Dspring.jpa.database-platform=org.hibernate.dialect.PostgreSQLDialect
  *
+ * Retry rate: a RetryListener bean (picked up by @Retryable as a global listener) counts
+ * how many attempts of each request failed and were retried by Spring Retry.
+ *
  * Results are printed and written to target/benchmark/hot-account-<timestamp>.md.
  * Every round also checks the money invariant: final balance == initial - successes.
  *
@@ -78,6 +86,22 @@ class HotAccountContentionBenchmark {
     @Autowired private TransactionService lockedService;       // B (@Primary decorator)
     @Autowired private UserRepository userRepository;
     @Autowired private AccountRepository accountRepository;
+
+    /** Failed attempts of the current request (Spring Retry re-runs on the same thread). */
+    private static final ThreadLocal<int[]> FAILED_ATTEMPTS = ThreadLocal.withInitial(() -> new int[1]);
+
+    @TestConfiguration
+    static class RetryCounterConfig {
+        @Bean
+        RetryListener benchmarkRetryCounter() {
+            return new RetryListener() {
+                @Override
+                public <T, E extends Throwable> void onError(RetryContext ctx, RetryCallback<T, E> cb, Throwable t) {
+                    FAILED_ATTEMPTS.get()[0]++;
+                }
+            };
+        }
+    }
 
     @Test
     void compare() throws Exception {
@@ -117,6 +141,7 @@ class HotAccountContentionBenchmark {
             futures.add(pool.submit(() -> {
                 ready.countDown();
                 start.await();
+                FAILED_ATTEMPTS.get()[0] = 0;
                 long t0 = System.nanoTime();
                 String kind;
                 try {
@@ -129,7 +154,11 @@ class HotAccountContentionBenchmark {
                 } catch (RuntimeException e) {
                     kind = e.getClass().getSimpleName();
                 }
-                return new Outcome(kind, (System.nanoTime() - t0) / 1_000_000.0);
+                double ms = (System.nanoTime() - t0) / 1_000_000.0;
+                int failedAttempts = FAILED_ATTEMPTS.get()[0];
+                // A successful request retried once per failed attempt; a failed one gave up after its last attempt
+                int retries = kind.equals("success") ? failedAttempts : Math.max(0, failedAttempts - 1);
+                return new Outcome(kind, ms, retries);
             }));
         }
         ready.await();
@@ -159,13 +188,14 @@ class HotAccountContentionBenchmark {
         sb.append("- JVM: ").append(System.getProperty("java.version"))
           .append(", CPUs: ").append(Runtime.getRuntime().availableProcessors())
           .append(", OS: ").append(System.getProperty("os.name")).append("\n\n");
-        sb.append("| Mode | Success rate (avg) | Success rate (min) | P50 ms | P99 ms | Max ms | Throughput ops/s | Failures |\n");
-        sb.append("|---|---|---|---|---|---|---|---|\n");
+        sb.append("| Mode | Success rate (avg) | Success rate (min) | P50 ms | P99 ms | Max ms | Throughput ops/s | Retried requests | Retries / request | Failures |\n");
+        sb.append("|---|---|---|---|---|---|---|---|---|---|\n");
         for (Map.Entry<String, List<RoundResult>> e : results.entrySet()) {
             List<RoundResult> rs = e.getValue();
             List<Double> successLatencies = new ArrayList<>();
             Map<String, Integer> failures = new LinkedHashMap<>();
             double rateSum = 0, rateMin = 100, opsSum = 0;
+            long requests = 0, retriedRequests = 0, retries = 0;
             for (RoundResult r : rs) {
                 long ok = r.outcomes.stream().filter(o -> o.kind.equals("success")).count();
                 double rate = 100.0 * ok / r.outcomes.size();
@@ -173,6 +203,9 @@ class HotAccountContentionBenchmark {
                 rateMin = Math.min(rateMin, rate);
                 opsSum += ok / (r.wallMs / 1000.0);
                 for (Outcome o : r.outcomes) {
+                    requests++;
+                    retries += o.retries;
+                    if (o.retries > 0) retriedRequests++;
                     if (o.kind.equals("success")) successLatencies.add(o.ms);
                     else failures.merge(o.kind, 1, Integer::sum);
                 }
@@ -185,10 +218,14 @@ class HotAccountContentionBenchmark {
               .append(" | ").append(fmt(percentile(successLatencies, 99)))
               .append(" | ").append(fmt(percentile(successLatencies, 100)))
               .append(" | ").append(String.format("%.0f", opsSum / rs.size()))
+              .append(" | ").append(String.format("%.1f%%", 100.0 * retriedRequests / requests))
+              .append(" | ").append(String.format("%.2f", (double) retries / requests))
               .append(" | ").append(failures.isEmpty() ? "none" : failures.toString())
               .append(" |\n");
         }
         sb.append("\nLatency percentiles are over successful requests only, across all rounds.\n");
+        sb.append("Throughput = successful withdrawals / wall time of the round, averaged over rounds.\n");
+        sb.append("Retried requests = share of requests that hit at least one @Retryable retry (max 3 attempts).\n");
         return sb.toString();
     }
 
@@ -202,7 +239,7 @@ class HotAccountContentionBenchmark {
         return Double.isNaN(v) ? "-" : String.format("%.1f", v);
     }
 
-    private record Outcome(String kind, double ms) {}
+    private record Outcome(String kind, double ms, int retries) {}
 
     private record RoundResult(List<Outcome> outcomes, double wallMs) {}
 
