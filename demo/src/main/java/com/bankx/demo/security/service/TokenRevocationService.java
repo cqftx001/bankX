@@ -34,8 +34,6 @@ public class TokenRevocationService {
                 String.valueOf(System.currentTimeMillis()),
                 jwtProperties.getTtl(),
                 TimeUnit.MILLISECONDS);
-        // Login state kept by AuthServiceImpl
-        redisTemplate.delete(SuperConstant.REDIS_TOKEN_PREFIX + userId);
     }
 
     /**

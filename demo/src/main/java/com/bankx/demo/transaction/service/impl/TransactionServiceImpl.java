@@ -27,8 +27,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -88,7 +90,8 @@ public class TransactionServiceImpl implements TransactionService {
     @Retryable(retryFor = {ObjectOptimisticLockingFailureException.class, DataIntegrityViolationException.class},
             maxAttempts = 3, backoff = @Backoff(delay = 100))
     public TransactionVo deposit(UUID userId, DepositRequest request) {
-        Optional<TransactionVo> existing = checkIdempotency(userId, request.getIdempotencyKey());
+        Optional<TransactionVo> existing = checkIdempotency(userId, request.getIdempotencyKey(),
+                TransactionType.DEPOSIT, null, request.getToAccountId(), request.getAmount(), request.getCurrency());
         if (existing.isPresent()) return existing.get();
 
         Account toAccount = findActiveAccount(request.getToAccountId());
@@ -126,7 +129,8 @@ public class TransactionServiceImpl implements TransactionService {
     @Retryable(retryFor = {ObjectOptimisticLockingFailureException.class, DataIntegrityViolationException.class},
             maxAttempts = 3, backoff = @Backoff(delay = 100))
     public TransactionVo withdraw(UUID userId, WithDrawRequest request) {
-        Optional<TransactionVo> existing = checkIdempotency(userId, request.getIdempotencyKey());
+        Optional<TransactionVo> existing = checkIdempotency(userId, request.getIdempotencyKey(),
+                TransactionType.WITHDRAW, request.getFromAccountId(), null, request.getAmount(), request.getCurrency());
         if (existing.isPresent()) return existing.get();
 
         Account fromAccount = findActiveAccount(request.getFromAccountId());
@@ -168,7 +172,8 @@ public class TransactionServiceImpl implements TransactionService {
     @Retryable(retryFor = {ObjectOptimisticLockingFailureException.class, DataIntegrityViolationException.class},
             maxAttempts = 3, backoff = @Backoff(delay = 100))
     public TransactionVo transfer(UUID userId, TransferRequest request) {
-        Optional<TransactionVo> existing = checkIdempotency(userId, request.getIdempotencyKey());
+        Optional<TransactionVo> existing = checkIdempotency(userId, request.getIdempotencyKey(),
+                TransactionType.TRANSFER, request.getFromAccountId(), request.getToAccountId(), request.getAmount(), request.getCurrency());
         if (existing.isPresent()) return existing.get();
 
         if (request.getFromAccountId().equals(request.getToAccountId())) {
@@ -234,18 +239,6 @@ public class TransactionServiceImpl implements TransactionService {
         validateAccountOwner(account, userId);
 
         return transactionRepository.findAllByAccountId(accountId)
-                .stream()
-                .map(this::toVO)
-                .toList();
-    }
-
-    /**
-     * Get all transactions (permission only)
-     * @return
-     */
-    @Override
-    public List<TransactionVo> getAllTransactions() {
-        return transactionRepository.findAll()
                 .stream()
                 .map(this::toVO)
                 .toList();
@@ -444,8 +437,14 @@ public class TransactionServiceImpl implements TransactionService {
     /**
      * Returns the earlier result when this idempotency key was already used by the same user.
      * A key used by another user is rejected instead of leaking that user's transaction.
+     *
+     * One key stands for one transaction: the same key with another amount, account, type or
+     * currency is rejected. Returning the old result would tell the client that a transfer
+     * which never happened had succeeded.
      */
-    private Optional<TransactionVo> checkIdempotency(UUID userId, String idempotencyKey) {
+    private Optional<TransactionVo> checkIdempotency(UUID userId, String idempotencyKey, TransactionType type,
+                                                     UUID fromAccountId, UUID toAccountId,
+                                                     BigDecimal amount, CurrencyEnum currency) {
         if (idempotencyKey == null) return Optional.empty();
         Optional<Transaction> existing = transactionRepository.findByIdempotencyKey(idempotencyKey);
         if (existing.isEmpty()) return Optional.empty();
@@ -455,7 +454,21 @@ public class TransactionServiceImpl implements TransactionService {
         if (!ownedByCaller) {
             throw new BaseException(ErrorCode.DUPLICATE_REQUEST, "Idempotency key has already been used");
         }
+        boolean sameRequest = tx.getTransactionType() == type
+                && Objects.equals(accountId(tx.getFromAccount()), fromAccountId)
+                && Objects.equals(accountId(tx.getToAccount()), toAccountId)
+                // The column keeps 4 decimals, so round the request the same way before comparing
+                && tx.getAmount().compareTo(amount.setScale(4, RoundingMode.HALF_UP)) == 0
+                && tx.getCurrency() == currency;
+        if (!sameRequest) {
+            throw new BaseException(ErrorCode.DUPLICATE_REQUEST,
+                    "Idempotency key has already been used for a different request");
+        }
         return Optional.of(toVO(tx));
+    }
+
+    private UUID accountId(Account account) {
+        return account == null ? null : account.getId();
     }
 
     private boolean isOwnedBy(Account account, UUID userId) {

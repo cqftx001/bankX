@@ -84,9 +84,4 @@ public class AccountLockingTransactionService implements TransactionService {
     public List<TransactionVo> getTransactions(UUID userId, UUID accountId) {
         return delegate.getTransactions(userId, accountId);
     }
-
-    @Override
-    public List<TransactionVo> getAllTransactions() {
-        return delegate.getAllTransactions();
-    }
 }

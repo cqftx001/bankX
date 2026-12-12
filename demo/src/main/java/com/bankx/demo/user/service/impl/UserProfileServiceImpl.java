@@ -5,6 +5,8 @@ import com.bankx.demo.common.enums.ErrorCode;
 import com.bankx.demo.common.exception.BaseException;
 import com.bankx.demo.common.utils.JwtUtils;
 import com.bankx.demo.security.properties.JwtProperties;
+import com.bankx.demo.security.service.TokenRevocationService;
+import com.bankx.demo.security.service.impl.EmailCodeAttemptService;
 import com.bankx.demo.security.vo.AuthResponse;
 import com.bankx.demo.user.vo.UserProfileVo;
 import com.bankx.demo.user.dto.UpdateMyProfileRequest;
@@ -41,6 +43,8 @@ public class UserProfileServiceImpl implements UserProfileService {
     private final JwtUtils jwtUtil;
     private final JwtProperties jwtProperties;
     private final JavaMailSender mailSender;
+    private final EmailCodeAttemptService emailCodeAttempts;
+    private final TokenRevocationService tokenRevocationService;
 
     @Value("${spring.mail.username}")
     private String sender;
@@ -108,7 +112,7 @@ public class UserProfileServiceImpl implements UserProfileService {
                 }
                 String oldEmail = user.getEmail();
                 user.setEmail(newEmail);
-                redisTemplate.delete(SuperConstant.REDIS_TOKEN_PREFIX + userId);
+                tokenRevocationService.revokeAllTokens(userId);
                 log.info("Email changed by manager: userId={}, oldEmail={}, newEmail={}", userId, oldEmail, newEmail);
             }
         }
@@ -166,6 +170,8 @@ public class UserProfileServiceImpl implements UserProfileService {
                     "Failed to serialize email change data");
         }
 
+        emailCodeAttempts.reset(changeKey);
+
         // 发送验证码
         sendEmailChangeCode(newEmail, code);
         log.info("Email change code sent: userId={}, email={}", userId, newEmail);
@@ -193,6 +199,7 @@ public class UserProfileServiceImpl implements UserProfileService {
         String storedCode = map.get("code");
         String newEmail = map.get("email");
 
+        emailCodeAttempts.takeAttempt(changedKey);
         if(!storedCode.equals(code)){
             throw new BaseException(ErrorCode.INVALID_REQUEST,
                     "Invalid verification code");
@@ -206,6 +213,7 @@ public class UserProfileServiceImpl implements UserProfileService {
         // 删除Redis验证码 + 限流
         String limitKey = SuperConstant.REDIS_EMAIL_LIMIT_PREFIX + newEmail;
         redisTemplate.delete(changedKey);
+        emailCodeAttempts.reset(changedKey);
 
         // 旧token放入黑名单
         String oldToken = jwtUtil.extractToken(request);
@@ -220,7 +228,6 @@ public class UserProfileServiceImpl implements UserProfileService {
                 );
             }
         }
-        redisTemplate.delete(SuperConstant.REDIS_TOKEN_PREFIX + userId);
 
         // 生成新的token
         String roles = user.getUserRoles().stream()
@@ -228,14 +235,6 @@ public class UserProfileServiceImpl implements UserProfileService {
                 .collect(Collectors.joining(","));
 
         String newToken = jwtUtil.generateToken(userId, newEmail, roles);
-
-        // update redis
-        redisTemplate.opsForValue().set(
-                SuperConstant.REDIS_TOKEN_PREFIX + userId,
-                newToken,
-                jwtProperties.getTtl(),
-                TimeUnit.MILLISECONDS
-        );
 
         log.info("Email changed: userId={}, newEmail={}", userId, newEmail);
         return new AuthResponse(newToken,

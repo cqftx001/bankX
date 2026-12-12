@@ -26,7 +26,5 @@ public interface AccountService {
 
     AccountVo closeAccount(UUID accountId);
 
-    List<AccountVo> getAllAccounts();
-
     PageResult<AccountVo> getAllAccounts(AccountSearchRequest request, Pageable pageable);
 }

@@ -51,6 +51,7 @@ public class AuthServiceImpl implements AuthService {
     private final StringRedisTemplate redisTemplate;
     private final JavaMailSender mailSender;
     private final LoginAttemptService loginAttemptService;
+    private final EmailCodeAttemptService emailCodeAttempts;
 
     @Value("${spring.mail.username}")
     private String senderEmail;
@@ -68,12 +69,14 @@ public class AuthServiceImpl implements AuthService {
             throw new BaseException(ErrorCode.INVALID_REQUEST, "Invalid email verification code");
         }
 
+        emailCodeAttempts.takeAttempt(codeKey);
         if(!storedCode.equals(req.getCode())){
             throw new BaseException(ErrorCode.WRONG_VERIFICATION_CODE, "Invalid email verification code");
         }
 
         // 验证通过
         redisTemplate.delete(codeKey);
+        emailCodeAttempts.reset(codeKey);
 
         if(userRepository.existsByEmail(req.getEmail())){
             throw new BaseException(ErrorCode.DUPLICATE_REQUEST, "Email already registered: " + req.getEmail());
@@ -120,13 +123,6 @@ public class AuthServiceImpl implements AuthService {
         String token = jwtUtil.generateToken(user.getId(), user.getEmail(), authorities);
 
         log.info("Token TTL from properties: {}ms", jwtProperties.getTtl());
-        // 存入 Redis，key = "token:{userId}", TTL = jwtProperties.getTtl() 毫秒
-        redisTemplate.opsForValue().set(
-                SuperConstant.REDIS_TOKEN_PREFIX + user.getId(),
-                token,
-                jwtProperties.getTtl(),
-                TimeUnit.MILLISECONDS
-        );
 
         log.info("Customer registered: userId={}, email={}", user.getId(), user.getEmail());
 
@@ -168,13 +164,6 @@ public class AuthServiceImpl implements AuthService {
 
         String token = jwtUtil.generateToken(user.getId(), user.getEmail(), roles);
 
-
-        redisTemplate.opsForValue().set(
-                SuperConstant.REDIS_TOKEN_PREFIX + user.getId(),
-                token,
-                jwtProperties.getTtl(),
-                TimeUnit.MILLISECONDS);
-
         log.info("User logged in: userId={}, email={}", user.getId(), user.getEmail());
 
         return new AuthResponse(token, SuperConstant.TOKEN_TYPE, jwtProperties.getTtl(), user.getId(), user.getEmail(), roles);
@@ -188,9 +177,6 @@ public class AuthServiceImpl implements AuthService {
 
         UUID userId = jwtUtil.extractUserId(token);
         long remainingTtl = jwtUtil.getRemainingTtl(token);
-
-        // 删除 Redis 中的 token
-        redisTemplate.delete(SuperConstant.REDIS_TOKEN_PREFIX + userId);
 
         // 把token加入黑名单, 设置TTL为剩余的TTL
         if(remainingTtl > 0){
@@ -235,6 +221,7 @@ public class AuthServiceImpl implements AuthService {
                 SuperConstant.EMAIL_CODE_TTL,
                 TimeUnit.SECONDS
         );
+        emailCodeAttempts.reset(codeKey);
 
         sendEmail(email, code);
 

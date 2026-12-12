@@ -11,7 +11,6 @@ public class SuperConstant {
     public static final String BEARER_PREFIX =  "Bearer ";
 
     // Redis Key prefix
-    public static final String REDIS_TOKEN_PREFIX = "token:";
     public static final String REDIS_BLACKLIST_PREFIX = "blacklist:";
     // Tokens of this user issued before the stored epoch-ms are rejected (freeze / role change)
     public static final String REDIS_TOKEN_REVOKED_BEFORE_PREFIX = "auth:revoked-before:";
@@ -24,6 +23,7 @@ public class SuperConstant {
 
     public static final long EMAIL_CODE_TTL = 30 * 60L;          // 验证码有效期30分钟
     public static final long EMAIL_LIMIT_TTL = 5 * 60L;         // 发送间隔限制300s
+    public static final int EMAIL_CODE_MAX_ATTEMPTS = 5;        // 每个验证码最多尝试5次
 
     // Rate limiting (sliding window) / 限流
     public static final String REDIS_RATE_LIMIT_PREFIX = "ratelimit:";

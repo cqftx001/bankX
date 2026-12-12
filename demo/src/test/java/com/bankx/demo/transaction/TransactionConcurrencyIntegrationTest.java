@@ -171,7 +171,39 @@ class TransactionConcurrencyIntegrationTest {
                 .isEqualByComparingTo(INITIAL_BALANCE);
     }
 
+    @Test
+    @DisplayName("One key stands for one transaction: a retry returns it, a changed request is rejected")
+    void idempotencyKey_reusedWithDifferentContents_isRejected() {
+        User alice = createUser();
+        Account a = createAccount(alice);
+        Account b = createAccount(createUser());
+        Account c = createAccount(createUser());
+        String key = UUID.randomUUID().toString();
+        BigDecimal ten = new BigDecimal("10.00");
+
+        UUID first = transactionService.transfer(alice.getId(), transfer(a, b, ten, key)).getId();
+        // A genuine retry, even if the client writes the amount differently
+        assertThat(transactionService.transfer(alice.getId(), transfer(a, b, new BigDecimal("10"), key)).getId())
+                .isEqualTo(first);
+
+        assertKeyRejected(() -> transactionService.transfer(alice.getId(), transfer(a, b, new BigDecimal("99.00"), key)));
+        assertKeyRejected(() -> transactionService.transfer(alice.getId(), transfer(a, c, ten, key)));
+        assertKeyRejected(() -> transactionService.deposit(alice.getId(), deposit(a, ten, key)));
+
+        assertThat(accountRepository.findById(a.getId()).orElseThrow().getBalance())
+                .isEqualByComparingTo(INITIAL_BALANCE.subtract(ten));
+        assertThat(accountRepository.findById(c.getId()).orElseThrow().getBalance())
+                .isEqualByComparingTo(INITIAL_BALANCE);
+    }
+
     // ─── helpers ────────────────────────────────────────────
+
+    private static void assertKeyRejected(org.assertj.core.api.ThrowableAssert.ThrowingCallable call) {
+        assertThatThrownBy(call)
+                .isInstanceOf(BaseException.class)
+                .extracting(e -> ((BaseException) e).getErrorCode())
+                .isEqualTo(ErrorCode.DUPLICATE_REQUEST);
+    }
 
     private List<Future<TransactionVo>> runConcurrently(List<Callable<TransactionVo>> tasks) throws InterruptedException {
         ExecutorService pool = Executors.newFixedThreadPool(tasks.size());

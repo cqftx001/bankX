@@ -31,7 +31,7 @@
 | 幂等 Idempotency | ✅ 有，且是 DB 级：`idempotency_key` 唯一约束 + 先查后写 + 冲突后重试返回赢家结果 | `transaction/entity/Transaction.java:25`, `TransactionServiceImpl.java:441` |
 | 限流 Rate limiting | ⚠️ 仅邮件验证码 5 分钟重发限制，且是 `hasKey` + `set` 两步，非原子 | `AuthServiceImpl.java:204-235`, `UserProfileServiceImpl.java:139-166` |
 
-Redis 现有用途 / Existing Redis usage：`token:{userId}`（登录态）、`blacklist:{token}`（登出黑名单，`JwtAuthenticationFilter.java:48`）、`email:code*` / `email:limit*`（验证码与重发限制）。
+Redis 现有用途 / Existing Redis usage：`blacklist:{token}`（登出黑名单，`JwtAuthenticationFilter.java:48`）、`email:code*` / `email:limit*`（验证码与重发限制）。
 
 ### 审计中发现的小问题 / Small issues found（✅ = 本分支已修）
 

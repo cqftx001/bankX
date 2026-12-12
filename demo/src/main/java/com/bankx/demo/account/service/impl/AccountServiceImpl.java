@@ -91,19 +91,6 @@ public class AccountServiceImpl implements AccountService {
     }
 
     /*
-        * Get All Accounts
-        * Permission: ACCOUNT:READ_ALL
-     */
-    @Override
-    @Transactional(readOnly = true)
-    public List<AccountVo> getAllAccounts() {
-        return accountRepository.findAll()
-                .stream()
-                .map(this::toVO)
-                .toList();
-    }
-
-    /*
         * Freeze Account
         * Permission: ACCOUNT:FREEZE
      */
