@@ -9,6 +9,9 @@ target/
 
 # Local secrets and runtime files
 .env
+*.env
+.env.*
+!.env.example
 dump.rdb
 
 # OS
