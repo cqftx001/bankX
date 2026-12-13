@@ -62,7 +62,7 @@ public class TransactionServiceImpl implements TransactionService {
         Page<Transaction> page = transactionRepository.findAll(spec, safePageable);
 
         // Step 4: wrap into our API contract
-        return PageResult.from(page).map(this::toVO);
+        return PageResult.from(page).map(tx -> toCustomerVO(tx, userId));
     }
 
     /**
@@ -96,6 +96,7 @@ public class TransactionServiceImpl implements TransactionService {
 
         Account toAccount = findActiveAccount(request.getToAccountId());
         validateAccountOwner(toAccount, userId);
+        validateCurrency(request.getCurrency(), toAccount);
 
         toAccount.setBalance(toAccount.getBalance().add(request.getAmount()));
         accountRepository.save(toAccount);
@@ -135,6 +136,7 @@ public class TransactionServiceImpl implements TransactionService {
 
         Account fromAccount = findActiveAccount(request.getFromAccountId());
         validateAccountOwner(fromAccount, userId);
+        validateCurrency(request.getCurrency(), fromAccount);
 
         if (fromAccount.getBalance().compareTo(request.getAmount()) < 0) {
             throw new BaseException(ErrorCode.INSUFFICIENT_FUNDS,
@@ -193,6 +195,7 @@ public class TransactionServiceImpl implements TransactionService {
         Account toAccount   = firstId.equals(request.getToAccountId())   ? firstAccount : secondAccount;
 
         validateAccountOwner(fromAccount, userId);
+        validateCurrency(request.getCurrency(), fromAccount, toAccount);
 
         if (fromAccount.getBalance().compareTo(request.getAmount()) < 0) {
             throw new BaseException(ErrorCode.INSUFFICIENT_FUNDS,
@@ -207,7 +210,7 @@ public class TransactionServiceImpl implements TransactionService {
         Transaction tx = buildTransaction(
                 TransactionType.TRANSFER,
                 request.getAmount(),
-                toAccount.getBalance(),
+                fromAccount.getBalance(),
                 request.getIdempotencyKey(),
                 request.getDescription(),
                 fromAccount,
@@ -240,7 +243,7 @@ public class TransactionServiceImpl implements TransactionService {
 
         return transactionRepository.findAllByAccountId(accountId)
                 .stream()
-                .map(this::toVO)
+                .map(tx -> toCustomerVO(tx, userId))
                 .toList();
     }
 
@@ -297,10 +300,7 @@ public class TransactionServiceImpl implements TransactionService {
                 // Reversal: subtract money FROM that account
                 Account targetAccount = findActiveAccount(originalToAccount.getId());
 
-                if (targetAccount.getBalance().compareTo(amount) < 0) {
-                    log.warn("Reversing deposit with insufficient balance: accountId={}, balance={}, reversalAmount={}",
-                            targetAccount.getId(), targetAccount.getBalance(), amount);
-                }
+                requireFundsForReversal(targetAccount, amount);
                 targetAccount.setBalance(targetAccount.getBalance().subtract(amount));
                 accountRepository.save(targetAccount);
 
@@ -355,12 +355,7 @@ public class TransactionServiceImpl implements TransactionService {
                 Account origTo = firstId.equals(originalToAccount.getId()) ? firstAccount : secondAccount;
 
                 // Reversal: subtract from origTo, add to origFrom
-                if (origTo.getBalance().compareTo(amount) < 0) {
-                    log.warn("Reversing transfer with insufficient balance: accountId={}, balance={}, reversalAmount={}",
-                            origTo.getId(), origTo.getBalance(), amount);
-                }
-
-                // Always update balances regardless of sufficiency — forced reversal for consistency
+                requireFundsForReversal(origTo, amount);
                 origTo.setBalance(origTo.getBalance().subtract(amount));
                 origFrom.setBalance(origFrom.getBalance().add(amount));
                 accountRepository.save(origFrom);
@@ -369,7 +364,7 @@ public class TransactionServiceImpl implements TransactionService {
                 reversalTx = buildTransaction(
                         TransactionType.REVERSAL,
                         amount,
-                        origFrom.getBalance(),
+                        origTo.getBalance(),
                         null,
                         buildReversalDescription(originalTx, reason),
                         origTo,     // reversal from = original to
@@ -464,7 +459,7 @@ public class TransactionServiceImpl implements TransactionService {
             throw new BaseException(ErrorCode.DUPLICATE_REQUEST,
                     "Idempotency key has already been used for a different request");
         }
-        return Optional.of(toVO(tx));
+        return Optional.of(toCustomerVO(tx, userId));
     }
 
     private UUID accountId(Account account) {
@@ -483,6 +478,23 @@ public class TransactionServiceImpl implements TransactionService {
                     "Account is not active: " + account.getStatus());
         }
         return account;
+    }
+
+    /** There is no exchange: 50 JPY must never be booked as 50 USD. */
+    private void validateCurrency(CurrencyEnum currency, Account... accounts) {
+        for (Account account : accounts) {
+            if (account.getCurrency() != currency) {
+                throw new BaseException(ErrorCode.INVALID_REQUEST, "Currency does not match the account");
+            }
+        }
+    }
+
+    /** The receiver may have spent the money already. Then staff settle it with them; no overdraft. */
+    private void requireFundsForReversal(Account payer, BigDecimal amount) {
+        if (payer.getBalance().compareTo(amount) < 0) {
+            throw new BaseException(ErrorCode.INSUFFICIENT_FUNDS,
+                    "The account no longer holds the amount to be returned");
+        }
     }
 
     private void validateAccountOwner(Account account, UUID userId) {
@@ -516,6 +528,16 @@ public class TransactionServiceImpl implements TransactionService {
         tx.setToAccount(toAccount);
         tx.setTransactionNumber(generateTransactionNumber());
         return tx;
+    }
+
+    /** balanceAfter belongs to the paying account (the receiving one for a deposit): hide it from the other side. */
+    private TransactionVo toCustomerVO(Transaction tx, UUID userId) {
+        TransactionVo vo = toVO(tx);
+        Account balanceOf = tx.getFromAccount() != null ? tx.getFromAccount() : tx.getToAccount();
+        if (!isOwnedBy(balanceOf, userId)) {
+            vo.setBalanceAfter(null);
+        }
+        return vo;
     }
 
     private TransactionVo toVO(Transaction tx) {
