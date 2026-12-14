@@ -3,6 +3,7 @@ package com.bankx.demo.transaction.dto;
 import com.bankx.demo.common.base.BaseRequest;
 import com.bankx.demo.common.enums.CurrencyEnum;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
@@ -24,6 +25,7 @@ public class WithDrawRequest extends BaseRequest {
 
     @NotNull
     @Positive(message = "Amount must be positive")
+    @Digits(integer = 15, fraction = 2, message = "Amount allows at most 2 decimals")
     private BigDecimal amount;
 
     @NotNull

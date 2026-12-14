@@ -207,9 +207,19 @@ Frontend: [http://localhost:5173](http://localhost:5173) (proxies `/api` to back
 | One idempotency key sent to two different accounts at the same time | Only one is applied (enforced by the unique constraint) |
 | A key already used by another user | Rejected with `409 DUPLICATE_REQUEST` |
 
+`TransferRulesIntegrationTest` checks what the people involved may see and do:
+
+| Scenario | Guarantee checked |
+|---|---|
+| Amount in a currency the account does not hold, or with fractions of a cent | Refused, balances unchanged |
+| Payer and receiver look at the same transfer | `balanceAfter` is the payer's balance and is hidden from the receiver |
+| Reversal after the receiver has spent the money | Refused with `INSUFFICIENT_FUNDS`, never an overdraft |
+| 8 concurrent reversals of one transfer | The money moves back once |
+| Reconciliation repeated while 300 transfers run | No false alarm: balances and entries are compared in one SQL statement |
+
 ```bash
 cd demo
-mvn test -Dtest=TransactionConcurrencyIntegrationTest
+mvn test -Dtest='TransactionConcurrencyIntegrationTest,TransferRulesIntegrationTest'
 ```
 
 The `test` profile uses H2 and needs Redis on `localhost:6379` plus the environment variables above.
